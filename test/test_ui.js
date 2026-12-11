@@ -28,16 +28,22 @@ const SLIDER_RANGES = {
 
 // ---------------------------------------------------------------------------
 // The real dynDesc(): it writes the label into the slider's description
-// element (sb -> db, sco -> dco, ...), so read it back from there.
-// Returns undefined for an unknown sid, as dynDesc itself writes nothing then.
+// element (sb -> db, sco -> dco, ...), so read it back from there. Each
+// language gets its own page load, the way a browser with that language
+// stored would run the scripts. Returns undefined for an unknown sid (dynDesc
+// writes nothing then) and null if dynDesc left a known slider's label unset.
 // ---------------------------------------------------------------------------
+const UNSET = '\u0000unset';
+const uiByLang = new Map([['en', UI_EN], ['ru', UI_RU]]);
 function lookup(sid, val, lang) {
-  const ui = lang === 'ru' ? UI_RU : UI_EN;
+  const key = String(lang);
+  if (!uiByLang.has(key)) uiByLang.set(key, loadUI({ lang }));
+  const ui = uiByLang.get(key);
   if (!DD[sid]) return ui.ctx.dynDesc(sid, val);
   const el = ui.el(sid.replace('s', 'd'));
-  el.textContent = '\u0000';
+  el.textContent = UNSET;
   ui.ctx.dynDesc(sid, val);
-  return el.textContent;
+  return el.textContent === UNSET ? null : el.textContent;
 }
 
 // ===========================================================================

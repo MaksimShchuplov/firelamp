@@ -391,23 +391,38 @@ def _regex_allowed(toks):
 
 
 def _asi_hazards(src):
-    """Line breaks whose meaning changes when minify_js joins the lines with a
-    space: a restricted keyword (return, break, ...) ending a line, or a line
-    that does not end a statement followed by one starting with ( [ ` + - /
-    ++ --, where ASI may or may not insert the semicolon the newline implied."""
+    """Line breaks whose meaning changes, silently, when minify_js joins the
+    lines with a space: restricted productions, where JS inserts a semicolon
+    at the line break no matter what follows (return / break / continue /
+    throw / yield ending a line, async before function, ++ / -- starting
+    one). A line break that ASI fills only because the next token cannot
+    continue the statement ("var a=1\\nvar b=2") is not silent: the joined
+    text is a syntax error, which test_minified_js_parses catches. Any other
+    line break is whitespace to the parser ("a=b\\n(f)()" already means
+    "a=b(f)()"), so joining it changes nothing."""
     out, toks = [], _js_tokens(src)
     for a, b in zip(toks, toks[1:]):
         if not b[2]:
             continue
-        if a[0] == "id" and a[1] in _RESTRICTED:
+        if a[0] == "id" and (a[1] in _RESTRICTED or a[1] == "async" and b[1] == "function"):
             out.append("%s|%s" % (a[1], b[1]))
         elif b[1] in ("++", "--"):
             out.append("%s|%s" % (a[1], b[1]))
-        elif (b[1] in ("(", "[", "+", "-", "/") or b[0] in ("str", "regex") and b[1][0] in "`/") \
-                and not (a[0] == "punct" and a[1] in (";", "{", "}", ",", "(", "[", ":", "?", "=", "&&", "||",
-                                                      "+", "-", "*", "/", "!", "=>")):
-            out.append("%s|%s" % (a[1], b[1]))
     return out
+
+
+def _parses(js):
+    """True if node accepts js as a script. Skips the test without node."""
+    import shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+        f.write(js)
+    try:
+        return subprocess.run([node, "--check", f.name], capture_output=True).returncode == 0
+    finally:
+        os.unlink(f.name)
 
 
 def _regex_hazards(src):
@@ -438,6 +453,13 @@ class TestMinifierSafety:
         for name, src in _ui_sources("JS_FILES"):
             assert _asi_hazards(src) == [], name
 
+    def test_minified_js_parses(self):
+        # A line break standing in for a missing ';' ("var a=1\nvar b=2")
+        # becomes a syntax error once joined, and kills the whole page.
+        src = "".join(t for _, t in _ui_sources("JS_FILES"))
+        assert _parses(src), "the UI sources themselves do not parse"
+        assert _parses(minify_js(src)), "minify_js output is not valid JavaScript"
+
     def test_no_regex_literal_minify_js_would_misread(self):
         for name, src in _ui_sources("JS_FILES"):
             assert _regex_hazards(src) == [], name
@@ -463,10 +485,16 @@ class TestMinifierSafety:
         assert _regex_hazards("var q=/'/g;\n// it's here\nx();\n") == ["/'/g"]
 
     def test_checker_flags_line_breaks_that_asi_depends_on(self):
-        assert _asi_hazards("var a=b\n(f)()\n") == ["b|("]
         assert _asi_hazards("function f(){return\nx}\n") == ["return|x"]
         assert _asi_hazards("a\n++b\n") == ["a|++"]
+        # Already one expression with the line break: joining changes nothing.
+        assert _asi_hazards("var a=b\n(f)()\n") == []
         assert _asi_hazards("var a=b;\n(f)();\nreturn x;\n") == []
+
+    def test_checker_catches_a_missing_semicolon_the_join_turns_into_an_error(self):
+        for src in ("var a=1\nvar b=2\n", "x=f()\ny=2\n", "var f=function(){}\nvar g=1\n"):
+            assert _parses(src), src
+            assert not _parses(minify_js(src)), src
 
     def test_checker_flags_a_css_string_minify_css_rewrites(self):
         src = "a::after{content:'x , y'}\n"

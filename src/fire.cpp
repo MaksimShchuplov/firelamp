@@ -61,7 +61,6 @@ void applyBrightness() {
 
 void setBright(int v) {
     v = constrain(v, BRIGHT_MIN, BRIGHT_MAX);
-    if (v > 0) lastOnBright = (uint8_t)v;
     if ((uint8_t)v != uiBright) {
         uiBright   = (uint8_t)v;
         markDirty();

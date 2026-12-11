@@ -267,14 +267,17 @@ def test_every_registry_param_is_exposed_everywhere():
 def test_mqtt_on_restore_point_is_shared_and_persisted():
     # A function-local static in the MQTT callback forgot web/preset brightness
     # and reset to 100 on every boot; the restore point is the global instead.
-    mqtt, fire = _src("mqtt.cpp"), _src("fire.cpp")
+    mqtt = _src("mqtt.cpp")
     assert "static uint8_t last_b" not in mqtt
     assert "uiBright.load(std::memory_order_relaxed), lastOnBright)" in mqtt
     assert "lastOnBright = bd.last_b;" in mqtt
-    set_bright = re.search(r"void setBright\(int v\)\s*\{(.*?)\n\}", fire, re.S).group(1)
-    assert "if (v > 0) lastOnBright = (uint8_t)v;" in set_bright
-    flush = re.search(r"bool flushPrefs\(\)\s*\{(.*?)\n\}", _src("handlers.cpp"), re.S).group(1)
-    assert "if (b > 0) lastOnBright = b;" in flush
+    # markDirty() runs on every parameter change from every source, so a preset
+    # or Reset becomes the restore point at once, not only at the next flush.
+    globals_h = _src("globals.h")
+    mark = re.search(r"inline void markDirty\(\)\s*\{(.*?)\n\}", globals_h, re.S).group(1)
+    assert "if (b > 0) lastOnBright = b;" in mark
+    for f in ("presets.cpp", "handlers.cpp", "fire.cpp", "mqtt.cpp"):
+        assert "markDirty();" in _src(f), "%s: brightness changes must go through markDirty()" % f
     load = re.search(r"void loadSettings\(\)\s*\{(.*?)\n\}", _src("network.cpp"), re.S).group(1)
     assert 'getUChar("bright_on", BRIGHT_DEFAULT), 1, BRIGHT_MAX)' in load, "restore point must be 1..BRIGHT_MAX"
 

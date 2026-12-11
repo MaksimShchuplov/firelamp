@@ -53,11 +53,7 @@ void sendVal() {
 // setup() calls before startNetwork()).
 bool flushPrefs() {
     bool ok = true;
-    const uint8_t b = uiBright;
-    // Presets, Reset and imports store brightness without setBright(); every
-    // change ends up here, so this is where they update the ON restore point.
-    if (b > 0) lastOnBright = b;
-    ok &= (prefs.putUChar("bright2",  b)         != 0);
+    ok &= (prefs.putUChar("bright2",  uiBright)  != 0);
     ok &= (prefs.putUChar("contrast", uiContrast) != 0);
     ok &= (prefs.putUChar("cooling",  uiCooling)  != 0);
     ok &= (prefs.putUChar("sparking", uiSparking) != 0);
