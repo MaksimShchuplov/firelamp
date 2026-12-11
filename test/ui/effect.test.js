@@ -126,7 +126,7 @@ describe('effect selector (sliders.js, state.js)', () => {
   test('importing a preset file sends the effect along with the other params', async () => {
     const ui = await boot();
     await importFile(ui, [{ slot: 0, name: 'Lava', b: 60, th: 2, fx: 1 }]);
-    assert.equal(ui.last('/savepreset').url, '/savepreset?slot=0&name=Lava&b=60&th=2&fx=1');
+    assert.equal(ui.last('/savepreset').url, '/savepreset?slot=0&name=Lava&b=60&th=2&fx=1&imp=1');
   });
 
   test('the effect buttons are locked while an update installs', async () => {

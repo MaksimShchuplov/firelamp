@@ -203,11 +203,16 @@ function loadUI(options) {
     console,
     document: dom.document,
     navigator: { language: opt.lang === 'ru' ? 'ru-RU' : 'en-US', vibrate: ms => { vibrations.push(ms); return true; } },
-    localStorage: {
-      getItem: k => (store.has(k) ? store.get(k) : null),
-      setItem: (k, v) => store.set(k, String(v)),
-      removeItem: k => store.delete(k),
-    },
+    // opt.storageThrows: every access throws, as in Safari with all cookies blocked.
+    localStorage: opt.storageThrows
+      ? { getItem() { throw new DOMException('denied', 'SecurityError'); },
+          setItem() { throw new DOMException('denied', 'SecurityError'); },
+          removeItem() { throw new DOMException('denied', 'SecurityError'); } }
+      : {
+          getItem: k => (store.has(k) ? store.get(k) : null),
+          setItem: (k, v) => store.set(k, String(v)),
+          removeItem: k => store.delete(k),
+        },
     location: { reload: () => reloads.push(clock.now), href: '/' },
     alert: m => alerts.push(m),
     URL: { createObjectURL: () => 'blob:stub', revokeObjectURL() {} },

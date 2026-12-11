@@ -1,3 +1,13 @@
+// Placeholders alone are not accessible names, so each field also gets an aria-label.
+function mqLabel(id,text){var e=document.getElementById(id);e.placeholder=text;e.setAttribute('aria-label',text);}
+function mqLabels(){
+ mqLabel('mqip',ru?'IP брокера (например, 192.168.1.10)':'Broker IP (e.g. 192.168.1.10)');
+ mqLabel('mqpt',ru?'Порт (1883)':'Port (1883)');
+ mqLabel('mqu',ru?'Имя пользователя (необязательно)':'Username (optional)');
+ mqLabel('mqp',mqPwSet?(ru?'Сохранён (введите для замены, - для удаления)':'Saved (enter to replace, - to clear)')
+                       :(ru?'Пароль (необязательно)':'Password (optional)'));
+ mqLabel('mqt',ru?'Базовый топик (например, firelamp)':'Base Topic (e.g. firelamp)');
+}
 function ul(){
  document.documentElement.lang=ru?'ru':'en';
  document.getElementById('len').classList.toggle('act',!ru);
@@ -51,6 +61,11 @@ function ul(){
  document.getElementById('mt13').textContent=ru?'MQTT Сервер':'MQTT Server';
  document.getElementById('md13').textContent=ru?'Подключение к брокеру умного дома (например, Home Assistant). Лампа публикует статус в топик [Base Topic]/state и слушает [Base Topic]/set':'Connect to Smart Home broker (e.g. Home Assistant). Lamp publishes to [Base Topic]/state and listens to [Base Topic]/set';
  document.getElementById('mqsave').textContent=ru?'Сохранить MQTT':'Save MQTT';
+ mqLabels();
+ var hp=ru?'Справка':'Help';
+ document.getElementById('ibtn').setAttribute('aria-label',hp);
+ document.getElementById('mod').setAttribute('aria-label',hp);
+ document.getElementById('mcls').setAttribute('aria-label',ru?'Закрыть':'Close');
  var vi=document.getElementById('vinfo');if(vi.textContent==='● Доступно обновление'||vi.textContent==='● Update available'){vi.textContent=ru?'● Доступно обновление':'● Update available';}
  var ob=document.getElementById('offb');if(ob.classList.contains('show'))ob.textContent=ru?'⚠ Лампа не отвечает':'⚠ Lamp not responding';
  dynAll();
@@ -60,7 +75,8 @@ document.addEventListener('keydown',function(e){if(e.key==='Escape'&&document.ge
 document.getElementById('ibtn').onclick=function(){
   document.getElementById('mod').classList.add('show');
   document.getElementById('mcls').focus();
+  if(!mqLoaded)loadMqtt();
 };
 document.getElementById('mcls').onclick=function(){document.getElementById('mod').classList.remove('show')};
-document.getElementById('len').onclick=function(){ru=false;localStorage.setItem('lang','en');ul();};
-document.getElementById('lru').onclick=function(){ru=true;localStorage.setItem('lang','ru');ul();};
+document.getElementById('len').onclick=function(){ru=false;lsSet('lang','en');ul();};
+document.getElementById('lru').onclick=function(){ru=true;lsSet('lang','ru');ul();};

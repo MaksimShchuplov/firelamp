@@ -175,7 +175,7 @@ static void handleDebug() {
              "{\"uptime_s\":%lu,\"free_heap\":%u,\"min_heap\":%u,"
              "\"led_stack_free\":%lu,\"task_count\":%u,"
              "\"rssi_dbm\":%d,\"ssid\":\"%s\",\"ip\":\"%s\","
-             "\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"bl\":%d,\"th\":%d,"
+             "\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"bl\":%d,\"th\":%d,\"fx\":%d,"
              "\"bright_raw\":%d,\"power_mw\":%lu,\"upd\":%d,"
              "\"version\":\"" FIRMWARE_VERSION "\"}",
              (unsigned long)(millis() / 1000),
@@ -185,7 +185,7 @@ static void handleDebug() {
              (unsigned)uxTaskGetNumberOfTasks(),
              (int)WiFi.RSSI(), ssid.c_str(), ip.c_str(),
              (int)uiBright, (int)uiContrast, (int)uiCooling,
-             (int)uiSparking, (int)uiBlend, (int)uiTheme,
+             (int)uiSparking, (int)uiBlend, (int)uiTheme, (int)uiFx,
              (int)appliedRaw, (unsigned long)currentPowerMw,
              updatePending ? 1 : 0);
     server.send(200, "application/json", j);

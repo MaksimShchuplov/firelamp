@@ -179,8 +179,17 @@ static void handleUpdate() {
         isUpdating.store(false, std::memory_order_relaxed);
         return;
     }
-    int fwSize = http.getSize();
-    if (!Update.begin(fwSize > 0 ? (size_t)fwSize : UPDATE_SIZE_UNKNOWN)) {
+    const int fwSize = http.getSize();
+    if (fwSize <= 0) {
+        // No Content-Length (or chunked framing). An unknown size can never satisfy
+        // Update.end(), and the raw-socket stream below would write chunk headers
+        // into flash. GitHub's asset hosts always send Content-Length.
+        LOG_ERROR("OTA: firmware response has no usable Content-Length (%d)", fwSize);
+        http.end();
+        isUpdating.store(false, std::memory_order_relaxed);
+        return;
+    }
+    if (!Update.begin((size_t)fwSize)) {
         LOG_ERROR("OTA Update.begin: %s", Update.errorString());
         http.end();
         isUpdating.store(false, std::memory_order_relaxed);
@@ -200,10 +209,7 @@ static void handleUpdate() {
         if (n == 0) break;
         if (Update.write(buf, n) != n) break;
         written += n;
-        if (fwSize > 0)
-            otaProgress.store((uint8_t)(written * 100UL / (size_t)fwSize), std::memory_order_relaxed);
-        else
-            otaProgress.store((uint8_t)((millis() / 300) % 101), std::memory_order_relaxed);
+        otaProgress.store((uint8_t)(written * 100UL / (size_t)fwSize), std::memory_order_relaxed);
         vTaskDelay(pdMS_TO_TICKS(1));
     }
     http.end();

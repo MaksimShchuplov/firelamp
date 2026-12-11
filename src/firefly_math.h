@@ -20,6 +20,14 @@ inline FlyPal flyPalette(uint8_t theme) {
     }
 }
 
+// Caps a drawn flash length to its own cycle. The period and flash ranges
+// overlap, and a flash longer than its cycle is cut off when the phase wraps:
+// the fade never ends and the next rise starts at once, with no ember pause.
+inline float flyFlashFor(float period, float flash) {
+    const float cap = period * FLY_FLASH_MAX_SHARE;
+    return flash < cap ? flash : cap;
+}
+
 // Flash envelope, 0..1: a quick smooth rise, a longer fade, then the ember.
 inline float flyGlow(float phase, float flash) {
     if (phase >= flash) return FLY_EMBER;

@@ -229,7 +229,79 @@ def test_effect_count_mirrors_config():
     sliders = (_ROOT / "ui" / "js" / "sliders.js").read_text(encoding="utf-8")
     assert "[%s].forEach(function(f){document.getElementById('fx'+f)" % ",".join(map(str, range(n))) in sliders
     state = (_ROOT / "ui" / "js" / "state.js").read_text(encoding="utf-8")
-    assert "for(var i=0;i<%d;i++)document.getElementById('fx'+i)" % n in state
+    assert "for(var i=0;i<%d;i++){var fb=document.getElementById('fx'+i)" % n in state
     rng = re.search(r"function pfx\(n\)\{n=\(([^)]*)\)\?n:0;", state)
     assert rng and sorted(int(v) for v in re.findall(r"n===(\d+)", rng.group(1))) == list(range(1, n)), \
         "state.js: pfx() accepts a different effect range than FX_COUNT"
+
+
+# ===========================================================================
+# Source-level pins for firmware fixes that no native test can link against
+# (the .cpp files need the Arduino framework).
+# ===========================================================================
+
+def _src(name):
+    return (_ROOT / "src" / name).read_text(encoding="utf-8")
+
+
+def test_every_registry_param_is_exposed_everywhere():
+    # Adding a param to PARAMS[] but forgetting /state, /debug or the MQTT state
+    # (fx was missing from /debug) leaves a field that silently disappears.
+    keys = re.findall(r'^\s*\{"(\w+)",\s*&ui', _PARAMS, re.M)
+    assert len(keys) >= 7, "params.cpp: registry rows not found"
+    handlers, mqtt = _src("handlers.cpp"), _src("mqtt.cpp")
+    for k in keys:
+        field = '\\"%s\\":%%d' % k
+        assert handlers.count(field) >= 2, "handlers.cpp: %s must appear in /state and /debug" % k
+        assert mqtt.count(field) >= 1, "mqtt.cpp: %s missing from the published state" % k
+    flush = re.search(r"bool flushPrefs\(\)\s*\{(.*?)\n\}", handlers, re.S).group(1)
+    assert flush.count("putUChar") == len(keys), "flushPrefs() writes %d values, registry has %d" % (flush.count("putUChar"), len(keys))
+
+
+def test_json_params_accept_floats_like_brightness():
+    # HA renders input_number states as "60.0"; ArduinoJson stores that as a float,
+    # and is<int>() is false for it, so every registry param silently ignored it.
+    params_h = _src("params.h")
+    assert "is<int>() || doc[p.key].is<float>()" in params_h
+    # as<int>() of 1e10 is 0, which would clamp to the minimum instead of the maximum
+    assert "as<float>()" in params_h
+
+
+def test_boot_brightness_state_is_initialised_consistently():
+    # appliedRaw and FastLED's scale must start equal, or a saved brightness of 0
+    # never reaches FastLED.setBrightness() and the lamp boots at scale 255.
+    main = _src("main.cpp")
+    assert re.search(r"appliedRaw\s*\{BRIGHT_RAW_BOOT\}", main)
+    assert "FastLED.setBrightness(BRIGHT_RAW_BOOT)" in main
+    assert re.search(r"#define\s+BRIGHT_RAW_BOOT\s+0\b", _CONFIG)
+
+
+def test_rollback_happens_once_and_the_flag_is_cleared_on_success():
+    boot = _src("boot.cpp")
+    crash = boot[boot.index("void safeBootCheck"):boot.index("void markBootSuccess")]
+    # tagged with the restored slot, not a bare flag: an older image that never clears
+    # the tag must not block a rollback after a later update into the other slot
+    assert 'getUInt("rolledto"' in crash and "!alreadyRolledBack" in crash
+    assert 'putUInt("rolledto", other->address)' in crash
+    assert re.search(r'putUInt\("crashes",\s*0\)', crash), "restored image needs a fresh crash budget"
+    assert "blankStripBeforeParking();" in crash
+    success = boot[boot.index("void markBootSuccess"):]
+    assert 'putUInt("rolledto", 0)' in success
+
+
+def test_preset_import_flag_is_mirrored_in_firmware_and_ui():
+    assert 'hasArg("imp")' in _src("presets.cpp")
+    assert "u+='&imp=1'" in _PRESETS
+
+
+def test_ota_refuses_a_download_without_content_length():
+    ota = _src("ota.cpp")
+    assert "UPDATE_SIZE_UNKNOWN" not in ota
+    assert "fwSize <= 0" in ota
+
+
+def test_mqtt_backoff_is_reset_by_initmqtt():
+    mqtt = _src("mqtt.cpp")
+    init = mqtt[mqtt.index("void initMqtt()"):]
+    assert "backoff = MQTT_RECONNECT_MIN_MS;" in init[:400]
+    assert "static unsigned long backoff" not in mqtt[mqtt.index("void serviceMqtt()"):]

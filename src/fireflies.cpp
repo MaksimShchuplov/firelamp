@@ -15,6 +15,7 @@ static void initFlies() {
         f = {frand(0.0f, (float)COLUMNS), frand(FLY_Y_MIN, FLY_Y_MAX), frand(0.0f, 2.0f * (float)M_PI),
              frand(FLY_SPEED_MIN, FLY_SPEED_MAX), 0.0f, frand(FLY_PERIOD_MIN, FLY_PERIOD_MAX),
              frand(FLY_FLASH_MIN, FLY_FLASH_MAX)};
+        f.flash = flyFlashFor(f.period, f.flash);
         f.phase = frand(0.0f, f.period);
     }
 }

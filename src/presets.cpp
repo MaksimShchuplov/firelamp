@@ -4,7 +4,7 @@
 #include "net_helpers.h"
 #include "params.h"
 
-// Presets persist every parameter in the registry (b,c,co,sp,bl,th). Iterating
+// Presets persist every parameter in the registry (b,c,co,sp,bl,th,fx). Iterating
 // PARAMS instead of five parallel arrays makes a key/range/pointer mismatch
 // impossible — there is only one ordered list to keep consistent.
 
@@ -55,6 +55,7 @@ static void handleSavePreset() {
     if (!parseIntArg("slot", 0, PRESET_COUNT - 1, slot)) {
         server.send(400, "application/json", "{\"error\":\"invalid slot\"}"); return;
     }
+    const bool imported = server.hasArg("imp");
     String name = server.arg("name");
     name.trim();
     name.replace("\\", "");    // strip backslashes so stored names are always JSON-safe
@@ -70,10 +71,14 @@ static void handleSavePreset() {
     snprintf(k, sizeof k, "p%dn", slot); p.putString(k, name);
     for (size_t j = 0; j < PARAM_COUNT; j++) {
         snprintf(k, sizeof k, "p%d%s", slot, PARAMS[j].key);
-        // Explicit per-param values support the import path; default is the live value.
+        // Explicit per-param values support the import path. A missing or invalid one
+        // falls back to the live value for a plain save, but to the factory default for
+        // an import (imp=1): an export from older firmware has no "fx", and stamping it
+        // with whatever effect happens to be running is not what that preset meant.
         int v;
         p.putUChar(k, parseIntArg(PARAMS[j].key, PARAMS[j].lo, PARAMS[j].hi, v)
-                          ? (uint8_t)v : (uint8_t)*PARAMS[j].value);
+                          ? (uint8_t)v
+                          : (imported ? PARAMS[j].def : (uint8_t)*PARAMS[j].value));
     }
     p.end();
     server.send(200, "application/json", "{\"ok\":true}");

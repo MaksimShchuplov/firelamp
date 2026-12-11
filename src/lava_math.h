@@ -10,10 +10,21 @@ struct LavaBlob   { float x, y, r; };
 struct LavaPal    { Rgb8 liquid, wax, core; };
 struct LavaMotion { float x, vx, phase, speed, r, breathe; };
 
-// Advances one blob by dt seconds and returns where it is now.
+// Reduces a phase accumulated in double to [-2π, 2π] before it is narrowed to
+// float. Effect clocks run for weeks: a float clock stops advancing outright once
+// the frame step drops below half its ulp (~5 days at 25 ms: 2^19 s), and sinf()
+// of a large float argument loses all precision long before that.
+inline float wrapPhase(double radians) {
+    return (float)fmod(radians, 2.0 * M_PI);
+}
+
+// Advances one blob by dt seconds and returns where it is now. phase and
+// breathe stay in [0, 2π): sin/cos are periodic, so wrapping changes nothing
+// visible and keeps the float accumulators precise indefinitely.
 inline LavaBlob lavaStep(LavaMotion &m, float dt) {
-    m.phase   += m.speed * dt;
-    m.breathe += LAVA_BREATHE_RATE * dt;
+    const float twoPi = 2.0f * (float)M_PI;
+    m.phase   = fmodf(m.phase   + m.speed * dt, twoPi);
+    m.breathe = fmodf(m.breathe + LAVA_BREATHE_RATE * dt, twoPi);
     m.x = fmodf(m.x + m.vx * dt + (float)COLUMNS, (float)COLUMNS);
     // (1 - cos)/2 travel lingers at the base and the top, like wax that warms
     // before it rises and cools before it sinks.
@@ -30,10 +41,13 @@ inline float lavaDx(float a, float b) {
 
 // Ripple on the bottom pool's surface for column x at time t (s). Depends only
 // on the column, so the renderer computes it once per column per frame.
-inline float lavaWobble(float x, float t) {
+struct LavaWobblePhases { float a, b; };   // the two time-only terms, shared by every column
+inline LavaWobblePhases lavaWobblePhases(double t) { return {wrapPhase(0.35 * t), wrapPhase(0.22 * t)}; }
+inline float lavaWobbleAt(float x, const LavaWobblePhases &p) {
     const float k = 2.0f * (float)M_PI / COLUMNS;   // whole waves around the tube: no seam
-    return 0.45f * sinf(3.0f * k * x + 0.35f * t) + 0.25f * sinf(5.0f * k * x - 0.22f * t);
+    return 0.45f * sinf(3.0f * k * x + p.a) + 0.25f * sinf(5.0f * k * x - p.b);
 }
+inline float lavaWobble(float x, double t) { return lavaWobbleAt(x, lavaWobblePhases(t)); }
 
 inline float lavaField(const LavaBlob *b, int n, float x, float y, float wobble) {
     const float q = LAVA_POOL_H / (y + 1.0f + wobble);   // y >= 0 and |wobble| <= 0.7: denominator > 0.3

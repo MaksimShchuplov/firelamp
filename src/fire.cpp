@@ -1,5 +1,9 @@
 #include <Arduino.h>
 #include <FastLED.h>
+#include <esp_system.h>
+#if __has_include(<esp_random.h>)
+#include <esp_random.h>
+#endif
 #include "globals.h"
 #include "fire_math.h"
 
@@ -86,8 +90,12 @@ void updateWind() {
 void recalcCooling() {
     const uint8_t cooling = uiCooling;   // snapshot atomic once — prevents lo/hi split if Core 1 updates mid-loop
     const uint8_t lo = (cooling > COOLING_VARIANCE) ? cooling - COOLING_VARIANCE : 0;
+    const uint8_t hi = (uint8_t)min((int)cooling + COOLING_VARIANCE, 255);
+    // The hardware RNG, not FastLED's random8(): that one updates a single global
+    // seed with a plain read-modify-write, and Core 0 draws from it every frame.
+    // hi - lo >= COOLING_VARIANCE > 0, so the modulo is safe.
     for (int y = 0; y < ROWS; y++)
-        coolMax[y] = (uint8_t)((random8(lo, (uint8_t)min((int)cooling + COOLING_VARIANCE, 255)) * COOLING_ROW_SCALE) / ROWS + COOLING_ROW_BIAS);
+        coolMax[y] = (uint8_t)(((lo + esp_random() % (uint32_t)(hi - lo)) * COOLING_ROW_SCALE) / ROWS + COOLING_ROW_BIAS);
 }
 
 void updatePowerCalc() {
@@ -155,7 +163,7 @@ void fireEffect() {
 
     // The other effects share brightness, theme and the overlays above. The fire
     // state below just pauses, so switching back resumes the same flames, and
-    // both renderers nblend into leds[], which cross-fades the switch.
+    // every renderer nblends into leds[], which cross-fades the switch.
     const uint8_t fx = uiFx.load(std::memory_order_relaxed);
     if (fx != FX_FIRE) {
         if      (fx == FX_AURORA)    auroraEffect();

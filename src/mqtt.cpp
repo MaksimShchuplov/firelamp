@@ -18,6 +18,7 @@ static String mqU;
 static String mqP;
 static String mqT = "firelamp";
 static unsigned long lastReconnectAttempt = 0;
+static unsigned long backoff = MQTT_RECONNECT_MIN_MS;   // grows while the broker stays unreachable
 
 void mqttPublishState() {
     if (!mqttClient.connected() || mqT.length() == 0) return;
@@ -40,6 +41,10 @@ void mqttPublishState() {
 }
 
 void initMqtt() {
+    // A new or corrected config deserves an immediate attempt, not whatever
+    // back-off the previous one had climbed to (up to MQTT_RECONNECT_MAX_MS).
+    backoff = MQTT_RECONNECT_MIN_MS;
+    lastReconnectAttempt = millis() - MQTT_RECONNECT_MIN_MS;
     Preferences p;
     p.begin("mqtt", true);
     mqIp = p.getString("ip", "");
@@ -165,7 +170,6 @@ void serviceMqtt() {
     if (mqIp.length() == 0 || WiFi.status() != WL_CONNECTED) return;
     
     if (!mqttClient.connected()) {
-        static unsigned long backoff = MQTT_RECONNECT_MIN_MS;
         if (millis() - lastReconnectAttempt < backoff) return;
         char clientId[24];
         deviceUid(clientId, sizeof(clientId));
@@ -177,7 +181,8 @@ void serviceMqtt() {
         // lamp drops without a clean DISCONNECT (power cut), so HA stops showing
         // a dead lamp as on. Paired with the retained state publish — retaining
         // state without this would pin an unplugged lamp to its last brightness.
-        bool connected = espClient.connect(mqIp.c_str(), mqPt, MQTT_CONNECT_TIMEOUT_MS)
+        const bool tcpUp = espClient.connect(mqIp.c_str(), mqPt, MQTT_CONNECT_TIMEOUT_MS);
+        bool connected = tcpUp
                       && mqttClient.connect(
                              clientId,
                              mqU.length() > 0 ? mqU.c_str() : nullptr,
@@ -198,7 +203,8 @@ void serviceMqtt() {
             mqttPublishState();
         } else {
             backoff = min(backoff * 2, (unsigned long)MQTT_RECONNECT_MAX_MS);
-            LOG_WARN("MQTT connect failed, rc=%d — next try in %lu ms", mqttClient.state(), backoff);
+            if (tcpUp) LOG_WARN("MQTT broker refused, rc=%d — next try in %lu ms", mqttClient.state(), backoff);
+            else       LOG_WARN("MQTT TCP connect failed — next try in %lu ms", backoff);
         }
     } else {
         mqttClient.loop();

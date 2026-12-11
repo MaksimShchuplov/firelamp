@@ -445,14 +445,15 @@
   "file": "js/presets.js",
   "find": ".then(function(){clearTimeout(to);activePreset=slot;",
   "replace": ".then(function(){activePreset=slot;",
-  "why": "If the user saves a second preset within 8 s of the first, the stale timer clears pendingSlot and the check button silently does nothing."
+  "why": "Equivalent since the save bookkeeping was made token-safe. The mutant removes clearTimeout(to) from the success handler, so the 8 s timer still fires after a completed save and calls ac.abort() (a no-op on a settled fetch) and release(). release() clears pendingSlot only if pendingSlot===slot AND editSeq===tok. A second preset edit either targets another slot (pendingSlot!==slot) or reopens the same slot (saveSlot() bumps editSeq, so editSeq!==tok); in both cases the stale timer changes nothing. The failure the entry describes (a stale timer clearing a newer edit) is exactly what that guard prevents, and 'preset-save-releases-other-slot' and 'preset-save-ignores-edit-token' kill the guard itself.",
+  "equivalent": true
  },
  {
   "id": "presets/save-uses-pendingSlot-late",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "activePreset=slot;pendingSlot=-1;fetchPresets();",
-  "replace": "activePreset=pendingSlot;pendingSlot=-1;fetchPresets();",
+  "find": "activePreset=slot;release();fetchPresets();",
+  "replace": "activePreset=pendingSlot;release();fetchPresets();",
   "why": "If the user opens another slot before the save response arrives, the wrong slot is highlighted (or none if they cancelled)."
  },
  {
@@ -683,15 +684,15 @@
   "id": "lang-mqtt/len-stores-ru",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "ru=false;localStorage.setItem('lang','en');",
-  "replace": "ru=false;localStorage.setItem('lang','ru');",
+  "find": "ru=false;lsSet('lang','en');",
+  "replace": "ru=false;lsSet('lang','ru');",
   "why": "After choosing English, the page comes back in Russian on the next load."
  },
  {
   "id": "lang-mqtt/lru-no-persist",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "ru=true;localStorage.setItem('lang','ru');",
+  "find": "ru=true;lsSet('lang','ru');",
   "replace": "ru=true;",
   "why": "The Russian choice is forgotten on reload for users whose browser locale is not ru."
  },
@@ -851,8 +852,8 @@
   "id": "lang-mqtt/load-mqtt-p-set-inverted",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "pf.placeholder=x.p_set?",
-  "replace": "pf.placeholder=!x.p_set?",
+  "find": "mqPwSet=!!x.p_set;",
+  "replace": "mqPwSet=!x.p_set;",
   "why": "The page claims a password is saved when none is, and hides it when one is."
  },
  {
@@ -867,8 +868,8 @@
   "id": "lang-mqtt/load-mqtt-wrong-endpoint",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "fetch('/getmqtt')",
-  "replace": "fetch('/mqtt')",
+  "find": "fetch('/getmqtt',{signal:ac.signal})",
+  "replace": "fetch('/mqtt',{signal:ac.signal})",
   "why": "The stored MQTT settings never populate the form, and the error is silently swallowed."
  },
  {

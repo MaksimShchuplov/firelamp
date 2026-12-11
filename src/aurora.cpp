@@ -8,7 +8,7 @@ struct Star { uint8_t x, y; float rate, phase; };
 static Star     s_stars[AURORA_STARS];
 static bool     s_init = false;
 static uint32_t s_last = 0;
-static float    s_t    = 0.0f;
+static double   s_t    = 0.0;   // double: a float clock stalls after ~5 days (see wrapPhase)
 
 static void initStars() {
     for (int i = 0; i < AURORA_STARS; i++)
@@ -22,15 +22,16 @@ void auroraEffect() {
     float dt = (float)(now - s_last) / 1000.0f;
     s_last = now;
     if (dt > AURORA_DT_MAX) dt = AURORA_DT_MAX;
-    s_t += dt;
+    s_t += (double)dt;
 
+    const AuroraPhases ph = auroraPhases(s_t);   // once per frame, not per column
     float curtain[COLUMNS], hem[COLUMNS], ray[COLUMNS];
     for (int x = 0; x < COLUMNS; x++) {
-        curtain[x] = auroraCurtain((float)x, s_t);
-        hem[x]     = auroraHem((float)x, s_t);
+        curtain[x] = auroraCurtainAt((float)x, ph);
+        hem[x]     = auroraHemAt((float)x, ph);
         ray[x]     = auroraRay(x, s_t) * auroraSurge((float)x, s_t);
     }
-    const float     pulse = 1.0f - AURORA_PULSE_DEPTH * (0.5f + 0.5f * sinf(0.3f * s_t));
+    const float     pulse = 1.0f - AURORA_PULSE_DEPTH * (0.5f + 0.5f * sinf(wrapPhase(0.3 * s_t)));
     const AuroraPal pal   = auroraPalette(uiTheme.load(std::memory_order_relaxed));
 
     // Static, not on the stack: 2.4 KB would eat most of LEDTask's headroom.
@@ -44,7 +45,7 @@ void auroraEffect() {
     }
     // Stars twinkle in the open sky; under a curtain they are washed out anyway.
     for (const Star &s : s_stars) {
-        const float tw = 0.5f + 0.5f * sinf(s.rate * s_t + s.phase);
+        const float tw = 0.5f + 0.5f * sinf(wrapPhase((double)s.rate * s_t) + s.phase);
         const uint8_t v = (uint8_t)(AURORA_STAR_LEVEL * tw * tw);
         frame[(ROWS - 1 - s.y) * COLUMNS + s.x] += CRGB(v, v, v);
     }

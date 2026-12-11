@@ -94,7 +94,13 @@ void startNetwork() {
     wm.setConfigPortalTimeout(WIFI_PORTAL_TIMEOUT_S);
     wm.setConnectRetries(2);
 
-    if (wm.autoConnect(WIFI_PORTAL_SSID)) {
+    const bool joined = wm.autoConnect(WIFI_PORTAL_SSID);
+    // The pre-OTA callback above blanks the strip for a restart that a successful
+    // portal upload performs before this line. A failed or aborted upload (wrong
+    // file, dropped link) never restarts, and nothing else clears the flag, so
+    // without this the lamp would stay dark for the rest of the boot.
+    isBlanking.store(false, std::memory_order_relaxed);
+    if (joined) {
         startNetServices();
     } else {
         LOG_WARN("WiFi not configured — connect to \"%s\"", WIFI_PORTAL_SSID);

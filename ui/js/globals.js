@@ -17,6 +17,11 @@ var vsp=document.getElementById('vsp'),ssp=document.getElementById('ssp');
 var vbl=document.getElementById('vbl'),sbl=document.getElementById('sbl');
 var R=document.documentElement,t1,t2,t3,t4,t5;
 var xf=function(u,o){var h=Object.assign({'X-Requested-With':'firelamp'},o&&o.headers);return fetch(u,Object.assign({},o,{headers:h}));};
-var ru=(localStorage.getItem('lang')==='ru')||(!localStorage.getItem('lang')&&navigator.language.startsWith('ru'));
+// Storage can throw (Safari with all cookies blocked, locked-down WebViews). All the
+// scripts are one bundle, so an uncaught throw here would silently kill the whole UI.
+function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+function lsSet(k,v){try{localStorage.setItem(k,v);}catch(e){}}
+var ru=(lsGet('lang')==='ru')||(!lsGet('lang')&&navigator.language.startsWith('ru'));
+var mqPwSet=false,mqLoaded=false,mqLoading=false;
 var pullFails=0,pullSeq=0,lastIn=0,pollTid,pollPaused=false,otaActive=false,otaCur='';
-var pendingSlot=-1;
+var pendingSlot=-1,editSeq=0;

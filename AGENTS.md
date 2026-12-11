@@ -52,8 +52,8 @@ Declared in `src/net_helpers.h`, implemented in `src/handlers.cpp`:
 bool   isWebRequest();                              // CSRF guard — add at top of every mutating handler
 bool   parseIntArg(const char*, int lo, int hi, int&); // parse + range-check query param
 String jsonEscape(const String&);                   // escape for JSON string value
-void   sendVal();                                   // send current lamp state {b,c,co,sp,w,bl,th,upd}
-bool   flushPrefs();                                // write 6 UI params to NVS
+void   sendVal();                                   // send current lamp state {b,c,co,sp,w,bl,th,fx,upd}
+bool   flushPrefs();                                // write the 7 UI params (b,c,co,sp,bl,th,fx) to NVS
 void   markDirty();                                 // (globals.h inline) mark NVS dirty, reset debounce
 ```
 

@@ -13,9 +13,9 @@
 
 **Firmware CD pipeline.** Every push to `main` compiles the firmware, runs the test suite, generates `version.json` (git SHA + MD5 + build number), and publishes a tagged GitHub Release. The ESP polls the latest release on boot, compares build numbers, and flashes in-place — the same blue/green pattern you'd use in a cloud deployment, implemented in 4 KB of flash.
 
-**Rollback on crash.** A crash counter in a separate NVS namespace increments on every hard reset (panic, watchdog). Three consecutive crashes trigger `Update.rollBack()` before the app starts. The counter resets only after the network stack is up and the LED task is running — meaning a firmware update that boots but fails to initialize rolls back automatically.
+**Rollback on crash.** A crash counter in a separate NVS namespace increments on every hard reset (panic, watchdog). Three consecutive crashes trigger `Update.rollBack()` before the app starts. The counter resets only once the firmware has stayed up for 90 s (`BOOT_STABLE_MS`), so a firmware update that boots but crashes soon after rolls back automatically. The rollback happens once: if the restored image also crash-loops, the lamp halts rather than flipping back and forth.
 
-**Zero secrets in the binary.** Wi-Fi credentials are stored by the ESP32 Wi-Fi driver (survives every OTA update). API keys and MQTT passwords live in NVS namespaces, set at runtime via the web UI. `strings firmware.bin` returns nothing sensitive.
+**Zero secrets in the binary.** Wi-Fi credentials are stored by the ESP32 Wi-Fi driver (survives every OTA update). The MQTT password lives in an NVS namespace, set at runtime via the web UI. `strings firmware.bin` returns nothing sensitive.
 
 **The build system tests itself.** `build_page.py` minifies and inlines all CSS and JS into a PROGMEM C++ raw-string literal. The test suite covers the minifier edge cases (backslash sequences that would corrupt regex group references, UTF-8 safe truncation, sentinel injection into the raw-string delimiter). `-Werror` on the firmware, pinned library versions, SHA-pinned GitHub Actions.
 

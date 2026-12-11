@@ -383,17 +383,17 @@ describe('import', () => {
       { slot: 3, name: 'Ice' },
     ]);
     assert.deepEqual(ui.pending('/savepreset').map(c => c.url),
-      ['/savepreset?slot=0&name=Cozy&b=40&c=55&co=46&sp=26&bl=50&th=2'],
+      ['/savepreset?slot=0&name=Cozy&b=40&c=55&co=46&sp=26&bl=50&th=2&imp=1'],
       'only the first save is in flight');
     assert.equal(csrf(ui.last('/savepreset')), CSRF);
     const presetsBefore = ui.callsTo('/getpresets').length;
     await ui.respond(ui.last('/savepreset'), { ok: true });
-    assert.deepEqual(ui.pending('/savepreset').map(c => c.url), ['/savepreset?slot=3&name=Ice'],
+    assert.deepEqual(ui.pending('/savepreset').map(c => c.url), ['/savepreset?slot=3&name=Ice&imp=1'],
       'the next save starts only after the previous one answered');
     await ui.respond(ui.last('/savepreset'), { ok: true });
     assert.deepEqual(ui.callsTo('/savepreset').map(c => c.url), [
-      '/savepreset?slot=0&name=Cozy&b=40&c=55&co=46&sp=26&bl=50&th=2',
-      '/savepreset?slot=3&name=Ice',
+      '/savepreset?slot=0&name=Cozy&b=40&c=55&co=46&sp=26&bl=50&th=2&imp=1',
+      '/savepreset?slot=3&name=Ice&imp=1',
     ], 'slots 8 and -1 were never sent');
     assert.equal(ui.callsTo('/getpresets').length, presetsBefore + 1, 'slot list refreshed after import');
   });
@@ -403,7 +403,7 @@ describe('import', () => {
     await importFile(ui, [{ slot: 0, name: 'A' }, { slot: 1, name: 'B' }]);
     await ui.fail(ui.last('/savepreset'));
     assert.deepEqual(ui.callsTo('/savepreset').map(c => c.url),
-      ['/savepreset?slot=0&name=A', '/savepreset?slot=1&name=B']);
+      ['/savepreset?slot=0&name=A&imp=1', '/savepreset?slot=1&name=B&imp=1']);
   });
 
   test('the file input is cleared so the same file can be imported again', async () => {

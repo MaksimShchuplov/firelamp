@@ -4,7 +4,7 @@ function pc(n){ps(0,100,vc,sc,n);}
 function pco(n){ps(20,150,vco,sco,n);}
 function psp(n){ps(0,255,vsp,ssp,n);}
 function pbl(n){ps(0,255,vbl,sbl,n);}
-function pfx(n){n=(n===1||n===2||n===3)?n:0;for(var i=0;i<4;i++)document.getElementById('fx'+i).classList.toggle('act',i===n);document.body.classList.toggle('nofire',n!==0);}
+function pfx(n){n=(n===1||n===2||n===3)?n:0;for(var i=0;i<4;i++){var fb=document.getElementById('fx'+i);fb.classList.toggle('act',i===n);fb.setAttribute('aria-pressed',i===n);}document.body.classList.toggle('nofire',n!==0);}
 // per theme: ambient[r,g,b, r2,g2,b2], track[tc1..tc5], thumb[th2,th3,th4]
 var kAmb=[
   [255,120,20, 180,40,8,  '#2a0d04','#7a1f06','#d6510c','#ff8a1f','#ffe7b8', '#ffae45','#ff5e10','#7a1f00'],
@@ -13,7 +13,7 @@ var kAmb=[
   [20,100,230, 8,50,170,  '#020810','#083060','#1060b0','#20a0e0','#b0e0ff', '#80c8ff','#1080d0','#043060']
 ];
 function pth(n){
-  for(var i=0;i<4;i++)document.getElementById('tb'+i).classList.toggle('act',i===n);
+  for(var i=0;i<4;i++){var tb=document.getElementById('tb'+i);tb.classList.toggle('act',i===n);tb.setAttribute('aria-pressed',i===n);}
   var t=kAmb[n]||kAmb[0],s=R.style;
   s.setProperty('--ar',t[0]);s.setProperty('--ag',t[1]);s.setProperty('--ab',t[2]);
   s.setProperty('--ar2',t[3]);s.setProperty('--ag2',t[4]);s.setProperty('--ab2',t[5]);
@@ -21,9 +21,12 @@ function pth(n){
   s.setProperty('--tc4',t[9]);s.setProperty('--tc5',t[10]);
   s.setProperty('--th2',t[11]);s.setProperty('--th3',t[12]);s.setProperty('--th4',t[13]);
 }
-function applyState(x){
+// fromPoll: the periodic /state poll must not rewrite a slider the user may be
+// holding. Direct responses (/loadpreset, /reset, /settheme, /setfx) are the answer
+// to the user's own action and always apply, even if a slider still has focus.
+function applyState(x,fromPoll){
   pullFails=0;hideOffline();
-  var ae=document.activeElement;
+  var ae=fromPoll?document.activeElement:null;
   if(x.b!==undefined&&ae!==sb)pb(x.b);
   if(x.c!==undefined&&ae!==sc)pc(x.c);
   if(x.co!==undefined&&ae!==sco)pco(x.co);
@@ -55,6 +58,6 @@ function resumePoll(){clearInterval(pollTid);pollPaused=false;pollTid=setInterva
 // own responses and must never be suppressed. A discarded response still
 // counts as the lamp answering, so the offline banner logic runs first.
 function pull(){var seq=++pullSeq,li=lastIn,ac=new AbortController(),to=setTimeout(function(){ac.abort();},4000);
- fetch('/state',{signal:ac.signal}).then(r=>r.json()).then(x=>{clearTimeout(to);pullFails=0;hideOffline();if(seq<pullSeq||lastIn!==li||Date.now()-lastIn<1000)return;applyState(x);})
+ fetch('/state',{signal:ac.signal}).then(r=>r.json()).then(x=>{clearTimeout(to);pullFails=0;hideOffline();if(seq<pullSeq||lastIn!==li||Date.now()-lastIn<1000)return;applyState(x,true);})
  .catch(()=>{clearTimeout(to);if(seq<pullSeq)return;pullFails++;if(pullFails>=3)showOffline();});}
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&!pollPaused)pull();});

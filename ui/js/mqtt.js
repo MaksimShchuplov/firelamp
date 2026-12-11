@@ -21,19 +21,33 @@ document.getElementById('mqsave').onclick=function(){
   });
 };
 
-// The HTML hint ("Password (optional)") is restored when no password is stored;
-// overwriting it with '' left an unlabelled field.
-var mqpHint=document.getElementById('mqp').placeholder;
+// Save stays locked until the stored settings have loaded once: saving from an
+// empty form would overwrite the broker, user and port with blanks.
+document.getElementById('mqsave').disabled=true;
 function loadMqtt(){
-  fetch('/getmqtt').then(r=>r.json()).then(function(x){
+  if(mqLoaded||mqLoading)return;
+  mqLoading=true;
+  var st=document.getElementById('mqst');
+  // Bounded like every other request: a hung one must not leave mqLoading set,
+  // or opening Help could never retry and Save would stay locked until a reload.
+  var ac=new AbortController(),to=setTimeout(function(){ac.abort();},8000);
+  fetch('/getmqtt',{signal:ac.signal}).then(r=>r.json()).then(function(x){
+    clearTimeout(to);
     if(x.ip) document.getElementById('mqip').value=x.ip;
     if(x.pt) document.getElementById('mqpt').value=x.pt;
     if(x.u) document.getElementById('mqu').value=x.u;
     // Password is write-only on the server; show a placeholder when one is saved.
-    var pf=document.getElementById('mqp');
-    pf.placeholder=x.p_set?(ru?'Сохранён (введите для замены, - для удаления)':'Saved (enter to replace, - to clear)'):mqpHint;
+    mqPwSet=!!x.p_set;
+    mqLabels();
     if(x.t) document.getElementById('mqt').value=x.t;
-  }).catch(()=>{});
+    mqLoaded=true;mqLoading=false;
+    document.getElementById('mqsave').disabled=false;
+    st.textContent='';
+  }).catch(function(){
+    clearTimeout(to);
+    mqLoading=false;
+    st.textContent=ru?'Не удалось загрузить настройки — откройте справку ещё раз':'Could not load settings — reopen help to retry';st.style.color='#f87171';
+  });
 }
-// Call when modal opens or on load. Since modal opens on ibtn, we can just load it once on boot.
+// First attempt shortly after boot; the help button retries until one succeeds.
 setTimeout(loadMqtt, 500);

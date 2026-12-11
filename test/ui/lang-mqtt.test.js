@@ -25,6 +25,14 @@ async function bootWith(opts, over) {
   return ui;
 }
 
+/** Boot and let the stored MQTT settings load, which unlocks Save (it is locked until then). */
+async function bootLoadedMqtt() {
+  const ui = await boot();
+  await ui.advance(500);
+  await ui.respond(ui.last('/getmqtt'), { ip: '', pt: 1883, u: '', p_set: false, t: 'firelamp' });
+  return ui;
+}
+
 function fillMqtt(ui, f) {
   ui.el('mqip').value = f.ip;
   ui.el('mqpt').value = f.pt;
@@ -138,7 +146,7 @@ describe('MQTT form (mqtt.js)', () => {
   const FORM = { ip: '192.168.1.10', pt: '1883', u: 'hass', p: 'p&ss+w%rd=1', t: 'home/lamp' };
 
   test('Save posts every field form-encoded to /setmqtt with the CSRF header', async () => {
-    const ui = await boot();
+    const ui = await bootLoadedMqtt();
     fillMqtt(ui, FORM);
     const call = await saveMqtt(ui);
     assert.ok(call, 'a /setmqtt request was sent');
@@ -155,7 +163,7 @@ describe('MQTT form (mqtt.js)', () => {
   });
 
   test('Save locks the button until 1.5 s after a successful save', async () => {
-    const ui = await boot();
+    const ui = await bootLoadedMqtt();
     fillMqtt(ui, FORM);
     const call = await saveMqtt(ui);
     assert.equal(ui.el('mqsave').disabled, true, 'locked against a double tap');
@@ -170,7 +178,7 @@ describe('MQTT form (mqtt.js)', () => {
   });
 
   test('a rejected save shows "Error" in red and unlocks the button after 1.5 s', async () => {
-    const ui = await boot();
+    const ui = await bootLoadedMqtt();
     fillMqtt(ui, FORM);
     const call = await saveMqtt(ui);
     await ui.respond(call, { ok: false });
@@ -182,7 +190,7 @@ describe('MQTT form (mqtt.js)', () => {
   });
 
   test('a network failure shows "Network Error" and unlocks the button after 1.5 s', async () => {
-    const ui = await boot();
+    const ui = await bootLoadedMqtt();
     fillMqtt(ui, FORM);
     const call = await saveMqtt(ui);
     await ui.fail(call);

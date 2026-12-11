@@ -429,10 +429,6 @@ void test_mqtt_neither_b_nor_state() {
 }
 
 // =============================================================================
-//  Entry point
-// =============================================================================
-
-// =============================================================================
 //  Lava lamp (lava_math.h)
 // =============================================================================
 
@@ -697,6 +693,7 @@ static void flySwarm(Firefly *fl) {
         fl[i] = {u * COLUMNS, FLY_Y_MIN + v * (FLY_Y_MAX - FLY_Y_MIN), 6.283f * v,
                  FLY_SPEED_MIN + u * (FLY_SPEED_MAX - FLY_SPEED_MIN), 0.0f,
                  FLY_PERIOD_MIN + v * (FLY_PERIOD_MAX - FLY_PERIOD_MIN), FLY_FLASH_MIN + u * (FLY_FLASH_MAX - FLY_FLASH_MIN)};
+        fl[i].flash = flyFlashFor(fl[i].period, fl[i].flash);   // as initFlies() does
         fl[i].phase = u * fl[i].period;
     }
 }
@@ -770,6 +767,89 @@ void test_fireflies_visibly_move_and_flash() {
     }
     TEST_ASSERT_TRUE(sum / n >= 12.0);
 }
+
+// =============================================================================
+//  Long-uptime clocks, boot brightness, firefly flash cap
+// =============================================================================
+
+void test_effect_clocks_stay_smooth_after_months_of_uptime() {
+    // Regression: effect time was a float. It stops advancing at 2^19 s (~5 days of
+    // 25 ms frames) and sinf() of a large float argument is noise long before that.
+    // Neighbouring frames must differ by no more than the real slope allows.
+    const double times[] = {3e6, 1e7, 1e9, 1e10};
+    for (double t : times) {
+        for (int x = 0; x < COLUMNS; x++) {
+            TEST_ASSERT_TRUE(fabsf(auroraCurtain((float)x, t + 0.025) - auroraCurtain((float)x, t)) < 0.05f);
+            TEST_ASSERT_TRUE(fabsf(auroraHem((float)x, t + 0.025) - auroraHem((float)x, t)) < 0.12f);
+            TEST_ASSERT_TRUE(fabsf(auroraRay(x, t + 0.025) - auroraRay(x, t)) < 0.03f);
+            TEST_ASSERT_TRUE(fabsf(auroraSurge((float)x, t + 0.025) - auroraSurge((float)x, t)) < 0.05f);
+            TEST_ASSERT_TRUE(fabsf(lavaWobble((float)x, t + 0.025) - lavaWobble((float)x, t)) < 0.01f);
+        }
+    }
+}
+
+void test_per_frame_phase_helpers_equal_the_plain_forms() {
+    // The renderers take the time-only phases once per frame; that must not change a pixel.
+    const double times[] = {0.0, 12.34, 3e6, 1e9};
+    for (double t : times) {
+        const AuroraPhases ap = auroraPhases(t);
+        const LavaWobblePhases lp = lavaWobblePhases(t);
+        for (int x = 0; x < COLUMNS; x++) {
+            TEST_ASSERT_EQUAL_FLOAT(auroraCurtain((float)x, t), auroraCurtainAt((float)x, ap));
+            TEST_ASSERT_EQUAL_FLOAT(auroraHem((float)x, t), auroraHemAt((float)x, ap));
+            TEST_ASSERT_EQUAL_FLOAT(lavaWobble((float)x, t), lavaWobbleAt((float)x, lp));
+        }
+    }
+}
+
+void test_wrap_phase_stays_within_two_pi() {
+    const double args[] = {0.0, 1.0, -1.0, 6.3, 1e6, -1e6, 1e12};
+    for (double a : args) {
+        const float w = wrapPhase(a);
+        TEST_ASSERT_TRUE(w > -6.2832f && w < 6.2832f);
+        TEST_ASSERT_FLOAT_WITHIN(1e-3f, sinf((float)fmod(a, 2.0 * M_PI)), sinf(w));
+    }
+}
+
+void test_lava_blob_phases_stay_wrapped_and_motion_stays_continuous() {
+    LavaMotion m = {5.0f, 0.2f, 0.0f, LAVA_SPEED_MAX, LAVA_R_MAX, 0.0f};
+    const float twoPi = 2.0f * (float)M_PI;
+    float prevY = lavaStep(m, 0.025f).y;
+    for (long i = 0; i < 2000000; i++) {     // ~14 hours of 40 FPS frames: many wraps
+        const LavaBlob b = lavaStep(m, 0.025f);
+        TEST_ASSERT_TRUE(m.phase >= 0.0f && m.phase < twoPi + 1e-3f);
+        TEST_ASSERT_TRUE(m.breathe >= 0.0f && m.breathe < twoPi + 1e-3f);
+        TEST_ASSERT_TRUE(fabsf(b.y - prevY) < 0.2f);   // max slope 19.5 * 0.3 rad/s * 0.025 s = 0.15 rows
+        prevY = b.y;
+    }
+}
+
+void test_boot_brightness_scale_matches_applied_raw_for_every_saved_brightness() {
+    // main.cpp starts appliedRaw at BRIGHT_RAW_BOOT and setup() sets FastLED to the
+    // same value. applyBrightness() acts only when brightToRaw(b) differs from
+    // appliedRaw, so: saved 0 must map to the boot value (FastLED is already there),
+    // and any other brightness must differ from it (so it does get applied). A
+    // lamp saved at 0 once booted at FastLED's default scale of 255.
+    TEST_ASSERT_EQUAL_UINT8(BRIGHT_RAW_BOOT, brightToRaw(0));
+    for (int b = BRIGHT_MIN + 1; b <= BRIGHT_MAX; b++)
+        TEST_ASSERT_TRUE(brightToRaw((uint8_t)b) != BRIGHT_RAW_BOOT);
+}
+
+void test_fly_flash_is_always_shorter_than_its_cycle() {
+    for (float period = FLY_PERIOD_MIN; period <= FLY_PERIOD_MAX; period += 0.05f)
+        for (float flash = FLY_FLASH_MIN; flash <= FLY_FLASH_MAX; flash += 0.05f) {
+            const float r = flyFlashFor(period, flash);
+            TEST_ASSERT_TRUE(r <= period * FLY_FLASH_MAX_SHARE + 1e-5f);
+            TEST_ASSERT_TRUE(r <= flash + 1e-6f);
+            if (flash <= period * FLY_FLASH_MAX_SHARE) TEST_ASSERT_FLOAT_WITHIN(1e-6f, flash, r);   // untouched when already short
+            // the ember pause exists: the glow has settled by the end of the flash
+            TEST_ASSERT_FLOAT_WITHIN(0.05f, FLY_EMBER, flyGlow(r, r));
+        }
+}
+
+// =============================================================================
+//  Entry point
+// =============================================================================
 
 int main() {
     UNITY_BEGIN();
@@ -870,5 +950,11 @@ int main() {
     RUN_TEST(test_fly_light_is_dark_when_off_and_whitens_at_full_flash);
     RUN_TEST(test_fireflies_are_not_too_dark_to_see);
     RUN_TEST(test_fireflies_visibly_move_and_flash);
+    RUN_TEST(test_effect_clocks_stay_smooth_after_months_of_uptime);
+    RUN_TEST(test_wrap_phase_stays_within_two_pi);
+    RUN_TEST(test_per_frame_phase_helpers_equal_the_plain_forms);
+    RUN_TEST(test_lava_blob_phases_stay_wrapped_and_motion_stays_continuous);
+    RUN_TEST(test_boot_brightness_scale_matches_applied_raw_for_every_saved_brightness);
+    RUN_TEST(test_fly_flash_is_always_shorter_than_its_cycle);
     return UNITY_END();
 }

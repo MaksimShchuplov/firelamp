@@ -33,6 +33,11 @@
 #define BRIGHT_GAMMA        2.2f    // perceptual curve on the slider
 #define BRIGHT_FLOOR        4       // min stable raw PWM on WS2812B
 #define BRIGHT_DITHER_ON    16      // enable BINARY_DITHER above this raw value
+// FastLED's brightness scale at power-up. main.cpp starts appliedRaw at the same
+// value and setup() applies it, so applyBrightness() (which acts only when the
+// wanted raw value differs from appliedRaw) also works for a saved brightness
+// of 0. Before this, a lamp saved at 0 booted at FastLED's default scale of 255.
+#define BRIGHT_RAW_BOOT     0
 
 // ---- UI parameter ranges ---------------------------------------------------
 // Single source of truth for the HTTP handlers, the MQTT callback, and the NVS
@@ -100,7 +105,8 @@
 
 // ---- Fireflies (fireflies.cpp, firefly_math.h) -------------------------------
 // Glowing points wander around the tube and flash: a quick rise, a slower
-// fade, then a dark pause, each on its own rhythm, over a dim night meadow.
+// fade, then a pause at a faint ember glow (FLY_EMBER), each on its own
+// rhythm, over a dim night meadow.
 #define FLY_COUNT               48
 #define FLY_SPEED_MIN           0.6f    // rows/s
 #define FLY_SPEED_MAX           1.6f
@@ -112,6 +118,7 @@
 #define FLY_FLASH_MIN           1.4f    // s: lit part of the cycle
 #define FLY_FLASH_MAX           2.6f
 #define FLY_RISE                0.25f   // share of the flash spent brightening
+#define FLY_FLASH_MAX_SHARE     0.9f    // a flash never exceeds this share of its cycle, so the ember pause always happens
 #define FLY_EMBER               0.22f   // faint glow left between flashes, so a fly never fully vanishes
 #define FLY_HALO                1.7f    // rows: glow radius (half brightness)
 #define FLY_REACH               4       // rows/cols scanned around each fly; the halo is negligible beyond
@@ -185,9 +192,11 @@
 #define VERSION_CACHE_MS        60000   // re-fetch version.json at most once per minute
 #define OTA_CHECK_DELAY_MS      8000    // delay after WiFi connect before background OTA check
 // Uptime after which this firmware counts as good and the crash counter is
-// cleared. Must outlast the first UpdChk TLS fetch (8 s delay + handshake),
+// cleared. Chosen to outlast the first UpdChk TLS fetch (8 s delay + handshake),
 // the first MQTT connect and the first HTTP handlers — a crash in any of those
 // used to go uncounted because markBootSuccess() ran at the end of setup().
+// It is plain uptime, not "WiFi up" time: if the WiFi join takes most of this
+// window, the counter is cleared before those paths have run.
 #define BOOT_STABLE_MS          90000
 #define UPDCHK_STACK_BYTES      12288   // autoUpdateCheck: TLS handshake + HTTPClient needs ~10 KB stack
 #define OTA_CHECK_RETRY_MAX_MS  1800000 // back-off ceiling for the boot-time version check (8 s → 32 s → 128 s → 512 s → 30 min)

@@ -4,7 +4,7 @@ function clearActive(){activePreset=-1;updPresetBtns();}
 function fetchPresets(){fetch('/getpresets').then(r=>r.json()).then(function(d){presets=d;updPresetBtns();}).catch(function(){});}
 function deletePreset(s){xf('/deletepreset?slot='+s).then(function(){if(activePreset===s)activePreset=-1;fetchPresets();}).catch(function(){});}
 function saveSlot(s){
-  pendingSlot=s;
+  pendingSlot=s;editSeq++;
   var inp=document.getElementById('prename');
   inp.value=presets[s]&&presets[s].name?presets[s].name:(ru?'Пресет ':'Preset ')+(s+1);
   inp.placeholder=ru?'Название...':'Name...';
@@ -21,8 +21,14 @@ function doSave(){
   if(!nm){document.getElementById('prename').focus();return;}
   document.getElementById('prein').classList.remove('show');
   var slot=pendingSlot;
-  var ac=new AbortController(),to=setTimeout(function(){ac.abort();pendingSlot=-1;},8000);
-  xf('/savepreset?slot='+slot+'&name='+encodeURIComponent(nm),{signal:ac.signal}).then(function(){clearTimeout(to);activePreset=slot;pendingSlot=-1;fetchPresets();}).catch(function(){clearTimeout(to);pendingSlot=-1;});
+  // pendingSlot is shared by every save: release it only if it is still ours, or a
+  // slow answer for slot 1 would cancel slot 2's edit. editSeq tells apart two edits
+  // of the SAME slot (an aborted save, then the user reopens the slot). Every end
+  // state refetches the list, since an aborted request may still have been applied.
+  var tok=editSeq;
+  var release=function(){if(pendingSlot===slot&&editSeq===tok)pendingSlot=-1;};
+  var ac=new AbortController(),to=setTimeout(function(){ac.abort();release();},8000);
+  xf('/savepreset?slot='+slot+'&name='+encodeURIComponent(nm),{signal:ac.signal}).then(function(){clearTimeout(to);activePreset=slot;release();fetchPresets();}).catch(function(){clearTimeout(to);release();fetchPresets();});
 }
 function cancelSave(){pendingSlot=-1;document.getElementById('prein').classList.remove('show');}
 document.getElementById('presave').onclick=doSave;
@@ -75,11 +81,16 @@ document.getElementById('prfile').addEventListener('change',function(){
     var q=Promise.resolve();
     d.forEach(function(pr){
       if(!pr||typeof pr.slot!=='number'||pr.slot<0||pr.slot>7||!pr.name)return;
+      // Same rule as doSave(): a blank name is no name (it would show as a filled
+      // slot with an empty label).
+      var nm=String(pr.name).trim();
+      if(!nm)return;
       // Truncate by codepoints, not UTF-16 units: substring(0,15) can split an
       // emoji surrogate pair, and encodeURIComponent throws URIError on lone
       // surrogates — which killed the whole import of a legitimately exported file.
-      var u='/savepreset?slot='+pr.slot+'&name='+encodeURIComponent(Array.from(String(pr.name)).slice(0,15).join(''));
+      var u='/savepreset?slot='+pr.slot+'&name='+encodeURIComponent(Array.from(nm).slice(0,15).join(''));
       ['b','c','co','sp','bl','th','fx'].forEach(function(k){if(typeof pr[k]==='number')u+='&'+k+'='+pr[k];});
+      u+='&imp=1';   // keys missing from the file mean "default", not "whatever is live now"
       q=q.then(function(){return xf(u).catch(function(){});});
     });
     q.then(fetchPresets,fetchPresets);

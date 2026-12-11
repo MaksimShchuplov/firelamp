@@ -42,7 +42,7 @@ extern std::atomic<uint8_t>  uiCooling;
 extern std::atomic<uint8_t>  uiSparking;
 extern std::atomic<uint8_t>  uiBlend;
 extern std::atomic<uint8_t>  uiTheme;
-extern std::atomic<uint8_t>  uiFx;       // FX_FIRE / FX_LAVA
+extern std::atomic<uint8_t>  uiFx;       // 0 .. FX_COUNT-1: FX_FIRE, FX_LAVA, FX_AURORA, FX_FIREFLIES
 extern std::atomic<uint8_t>  appliedRaw;
 extern std::atomic<uint32_t> currentPowerMw;  // milliwatts
 extern std::atomic<bool>     updatePending;
