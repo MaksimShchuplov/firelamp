@@ -26,6 +26,7 @@ WiFiManager wm;
 Preferences prefs;
 
 std::atomic<uint8_t>  uiBright    {BRIGHT_DEFAULT};
+uint8_t               lastOnBright = BRIGHT_DEFAULT;
 std::atomic<uint8_t>  uiContrast  {CONTRAST_DEFAULT};
 std::atomic<uint8_t>  uiCooling   {COOLING_DEFAULT};
 std::atomic<uint8_t>  uiSparking  {SPARKING_DEFAULT};

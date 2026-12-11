@@ -126,22 +126,15 @@ class TestMinifyJs:
 
 
 # ===========================================================================
-# HTML placeholder replacement (the lambda fix)
+# HTML placeholder replacement — build_page.inline_assets(), the function the
+# build runs (the lambda fix)
 # ===========================================================================
 
+inline_assets = _bp["inline_assets"]
+
+
 def _replace(css: str, js: str, html: str) -> str:
-    """Same replacement logic as build_page.py build_page()."""
-    out = re.sub(
-        r'(<link rel=stylesheet href=css/[^>]+>\n?)+',
-        lambda m: "<style>" + css + "</style>",
-        html, count=1,
-    )
-    out = re.sub(
-        r'(<script src=js/[^>]+></script>\n?)+',
-        lambda m: "<script>" + js + "</script>",
-        out, count=1,
-    )
-    return out
+    return inline_assets(html, css, js)
 
 
 class TestHtmlReplacement:
@@ -271,3 +264,212 @@ class TestUiFileListCoverage:
         html = (_HERE.parent / "ui" / "index.html").read_text(encoding="utf-8")
         assert sorted(re.findall(r"<script src=(js/[^>]+)></script>", html)) == sorted(_bp["JS_FILES"])
         assert sorted(re.findall(r"<link rel=stylesheet href=(css/[^>]+)>", html)) == sorted(_bp["CSS_FILES"])
+
+
+# ===========================================================================
+# End to end: build_page() on a copy of ui/ writes a page.h whose blobs are
+# the real minified assets, and refuses content that would end the raw string.
+# ===========================================================================
+
+def _build_in(tmp, mutate=None):
+    import shutil
+    root = pathlib.Path(tmp)
+    shutil.copytree(_HERE.parent / "ui", root / "ui")
+    (root / "src").mkdir()
+    if mutate:
+        mutate(root)
+    _bp["build_page"](None, None, {"PROJECT_DIR": str(root)})
+    return (root / "src" / "page.h").read_text(encoding="utf-8")
+
+
+class TestBuildPageEndToEnd:
+    def test_page_h_holds_inlined_minified_assets(self, tmp_path):
+        page = _build_in(tmp_path)
+        assert page.count('R"FLPG(') == 2
+        assert "static const char PAGE[] PROGMEM" in page
+        assert "static const char MANIFEST_JSON[] PROGMEM" in page
+        assert "<script src=" not in page and "<link rel=stylesheet" not in page
+        ui = _HERE.parent / "ui"
+        js = minify_js("".join((ui / p).read_text(encoding="utf-8") for p in _bp["JS_FILES"]))
+        css = minify_css("".join((ui / p).read_text(encoding="utf-8") for p in _bp["CSS_FILES"]))
+        assert "<script>" + js + "</script>" in page
+        assert "<style>" + css + "</style>" in page
+
+    def test_raw_string_sentinel_in_ui_source_is_refused(self, tmp_path):
+        def plant(root):
+            f = root / "ui" / "js" / "poll.js"
+            f.write_text(f.read_text(encoding="utf-8") + "\nvar s=')FLPG';\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="FLPG"):
+            _build_in(tmp_path, plant)
+
+
+# ===========================================================================
+# Minifier safety. minify_js()/minify_css() are deliberately simple: minify_js
+# knows strings and comments but not regex literals, and joins lines with a
+# space; minify_css collapses whitespace everywhere. These checks run the real
+# minifiers on the real ui/ sources and fail if the sources use a construct the
+# minifiers would change the meaning of. They do not change the minifiers.
+# ===========================================================================
+
+_PUNCT = sorted("""
+>>>= ... === !== **= <<= >>= >>> && || ?? ?. ++ -- += -= *= /= %= &= |= ^= == != <= >= => << >> **
+{ } ( ) [ ] ; , < > + - * / % & | ^ ! ~ ? : = . @ #
+""".split(), key=len, reverse=True)
+_REGEX_AFTER_KEYWORD = {"return", "typeof", "case", "do", "else", "in", "instanceof",
+                        "new", "void", "delete", "throw", "yield", "await"}
+_RESTRICTED = {"return", "break", "continue", "throw", "yield"}
+
+
+def _js_tokens(src):
+    """A small JS lexer for the checks below: (kind, text, newline_before) per
+    token, comments dropped. Kinds: id, num, str, regex, punct."""
+    toks, i, n, nl = [], 0, len(src), False
+    while i < n:
+        c = src[i]
+        if c in " \t\r\f\v\u00a0\ufeff":
+            i += 1
+        elif c == "\n":
+            nl = True; i += 1
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            assert j >= 0, "unterminated block comment at %d" % i
+            nl = nl or "\n" in src[i:j]
+            i = j + 2
+        elif c in "'\"`":
+            j = i + 1
+            while j < n and src[j] != c:
+                if src[j] == "\\":
+                    j += 1
+                elif c != "`" and src[j] == "\n":
+                    raise AssertionError("unterminated string at %d" % i)
+                elif c == "`" and src.startswith("${", j):
+                    raise AssertionError("template substitution at %d: extend _js_tokens before using it" % j)
+                j += 1
+            toks.append(("str", src[i:j + 1], nl)); nl = False; i = j + 1
+        elif c == "/" and _regex_allowed(toks):
+            j, in_class = i + 1, False
+            while True:
+                assert j < n and src[j] != "\n", "unterminated regex at %d" % i
+                if src[j] == "\\":
+                    j += 1
+                elif src[j] == "[":
+                    in_class = True
+                elif src[j] == "]":
+                    in_class = False
+                elif src[j] == "/" and not in_class:
+                    break
+                j += 1
+            j += 1
+            while j < n and (src[j].isalnum() or src[j] == "_"):
+                j += 1
+            toks.append(("regex", src[i:j], nl)); nl = False; i = j
+        elif c.isdigit() or (c == "." and i + 1 < n and src[i + 1].isdigit()):
+            m = re.match(r"0[xXoObB][0-9a-fA-F_]+n?|(?:\d[\d_]*\.?\d*|\.\d+)(?:[eE][+-]?\d+)?n?", src[i:])
+            toks.append(("num", m.group(0), nl)); nl = False; i += len(m.group(0))
+        elif c.isalpha() or c in "_$" or ord(c) > 127:
+            m = re.match(r"[\w$\u0080-\uffff]+", src[i:])
+            toks.append(("id", m.group(0), nl)); nl = False; i += len(m.group(0))
+        else:
+            p = next((p for p in _PUNCT if src.startswith(p, i)), None)
+            assert p, "unknown character %r at %d" % (c, i)
+            toks.append(("punct", p, nl)); nl = False; i += len(p)
+    return toks
+
+
+def _regex_allowed(toks):
+    if not toks:
+        return True
+    kind, text, _ = toks[-1]
+    if kind == "id":
+        return text in _REGEX_AFTER_KEYWORD
+    if kind in ("num", "str", "regex"):
+        return False
+    return text not in (")", "]", "}")
+
+
+def _asi_hazards(src):
+    """Line breaks whose meaning changes when minify_js joins the lines with a
+    space: a restricted keyword (return, break, ...) ending a line, or a line
+    that does not end a statement followed by one starting with ( [ ` + - /
+    ++ --, where ASI may or may not insert the semicolon the newline implied."""
+    out, toks = [], _js_tokens(src)
+    for a, b in zip(toks, toks[1:]):
+        if not b[2]:
+            continue
+        if a[0] == "id" and a[1] in _RESTRICTED:
+            out.append("%s|%s" % (a[1], b[1]))
+        elif b[1] in ("++", "--"):
+            out.append("%s|%s" % (a[1], b[1]))
+        elif (b[1] in ("(", "[", "+", "-", "/") or b[0] in ("str", "regex") and b[1][0] in "`/") \
+                and not (a[0] == "punct" and a[1] in (";", "{", "}", ",", "(", "[", ":", "?", "=", "&&", "||",
+                                                      "+", "-", "*", "/", "!", "=>")):
+            out.append("%s|%s" % (a[1], b[1]))
+    return out
+
+
+def _regex_hazards(src):
+    """Regex literals minify_js would mis-read: a quote starts a 'string' that
+    hides the next comment from it; // or /* starts a 'comment' mid-regex."""
+    return [t[1] for t in _js_tokens(src) if t[0] == "regex"
+            and any(x in t[1] for x in ("'", '"', "`", "//", "/*"))]
+
+
+def _css_strings(src):
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
+    return re.findall(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"", src)
+
+
+def _ui_sources(key):
+    ui = _HERE.parent / "ui"
+    return [(p, (ui / p).read_text(encoding="utf-8")) for p in _bp[key]]
+
+
+class TestMinifierSafety:
+    def test_minified_js_has_exactly_the_source_tokens(self):
+        src = "".join(t for _, t in _ui_sources("JS_FILES"))
+        want = [(k, t) for k, t, _ in _js_tokens(src)]
+        got = [(k, t) for k, t, _ in _js_tokens(minify_js(src))]
+        assert got == want, "minify_js changed the token stream"
+
+    def test_no_line_break_changes_meaning_when_lines_are_joined(self):
+        for name, src in _ui_sources("JS_FILES"):
+            assert _asi_hazards(src) == [], name
+
+    def test_no_regex_literal_minify_js_would_misread(self):
+        for name, src in _ui_sources("JS_FILES"):
+            assert _regex_hazards(src) == [], name
+
+    def test_every_css_string_survives_minification(self):
+        for name, src in _ui_sources("CSS_FILES"):
+            out = minify_css(src)
+            for lit in _css_strings(src):
+                assert lit in out, "%s: %s changed by minify_css" % (name, lit)
+
+    # The checks above must be able to fail: each fixture is a construct the
+    # minifiers really do break.
+    def test_checker_flags_a_regex_with_a_comment_opener(self):
+        src = "var r=/https?:\\/\\//;\nvar a=1;\n"
+        assert _regex_hazards(src) == ["/https?:\\/\\//"]
+        try:
+            got = [t for _, t, _ in _js_tokens(minify_js(src))]
+        except AssertionError:
+            got = None   # the minified text no longer even lexes
+        assert got != [t for _, t, _ in _js_tokens(src)]
+
+    def test_checker_flags_a_regex_with_a_quote(self):
+        assert _regex_hazards("var q=/'/g;\n// it's here\nx();\n") == ["/'/g"]
+
+    def test_checker_flags_line_breaks_that_asi_depends_on(self):
+        assert _asi_hazards("var a=b\n(f)()\n") == ["b|("]
+        assert _asi_hazards("function f(){return\nx}\n") == ["return|x"]
+        assert _asi_hazards("a\n++b\n") == ["a|++"]
+        assert _asi_hazards("var a=b;\n(f)();\nreturn x;\n") == []
+
+    def test_checker_flags_a_css_string_minify_css_rewrites(self):
+        src = "a::after{content:'x , y'}\n"
+        lits = _css_strings(src)
+        assert lits == ["'x , y'"] and lits[0] not in minify_css(src)
+

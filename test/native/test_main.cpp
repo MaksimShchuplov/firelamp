@@ -268,78 +268,64 @@ void test_bright_to_raw_is_monotonic() {
 }
 
 // =============================================================================
-//  Fire algorithm invariants
-//  Tests validate the formulas from fire.cpp using only config.h constants —
-//  no Arduino runtime, no FastLED, no atomics needed.
+//  Fire algorithm — convectHeat / coolBand / coolMaxFor from fire_math.h,
+//  the functions fire.cpp runs (fireEffect, recalcCooling).
 // =============================================================================
 
-// --- qadd8 / qsub8 (stubs in arduino_stub.h) ---------------------------------
-
-void test_qadd8_saturates_at_255() {
-    TEST_ASSERT_EQUAL_INT(255, qadd8(200, 100));
-}
-void test_qadd8_no_saturation() {
-    TEST_ASSERT_EQUAL_INT(150, qadd8(100, 50));
-}
-void test_qsub8_saturates_at_0() {
-    TEST_ASSERT_EQUAL_INT(0, qsub8(50, 100));
-}
-void test_qsub8_no_saturation() {
-    TEST_ASSERT_EQUAL_INT(50, qsub8(100, 50));
+void test_convect_uniform_field_stays_uniform() {
+    // The Q8 weights sum to exactly 1, so a flat field neither heats nor cools.
+    for (int v = 0; v < 256; v++)
+        TEST_ASSERT_EQUAL_UINT8(v, convectHeat((uint8_t)v, (uint8_t)v));
 }
 
-// --- Upward convection blend coefficients ------------------------------------
-
-void test_convection_coefficients_sum_to_256() {
-    // 154 + 102 == 256 means the weighted blend sums to 1.0 in Q8 fixed-point.
-    // If the sum were < 256, heat would slowly drain; if > 256, it would grow.
-    TEST_ASSERT_EQUAL_INT(256, 154 + 102);
+void test_convect_weights_the_nearer_row_more() {
+    TEST_ASSERT_EQUAL_UINT8(160, convectHeat(200, 100));   // 200*0.602 + 100*0.398
+    TEST_ASSERT_EQUAL_UINT8(139, convectHeat(100, 200));
+    TEST_ASSERT_TRUE(convectHeat(255, 0) > convectHeat(0, 255));
 }
 
-void test_convection_blend_known_inputs() {
-    // Reproduces fire.cpp step 2: heat[y][x] = (h1*154 + h2*102) >> 8
-    uint8_t h1 = 200, h2 = 100;
-    uint8_t result = (uint8_t)(((uint16_t)h1 * 154 + (uint16_t)h2 * 102) >> 8);
-    // (200*154 + 100*102) >> 8 = (30800 + 10200) >> 8 = 41000 >> 8 = 160
-    TEST_ASSERT_EQUAL_INT(160, result);
+void test_convect_stays_between_its_inputs_and_is_monotonic() {
+    for (int a = 0; a < 256; a++)
+        for (int b = 0; b < 256; b++) {
+            const uint8_t r = convectHeat((uint8_t)a, (uint8_t)b);
+            TEST_ASSERT_TRUE(r >= (a < b ? a : b) && r <= (a > b ? a : b));
+            if (a < 255) TEST_ASSERT_TRUE(convectHeat((uint8_t)(a + 1), (uint8_t)b) >= r);
+            if (b < 255) TEST_ASSERT_TRUE(convectHeat((uint8_t)a, (uint8_t)(b + 1)) >= r);
+        }
 }
 
-void test_convection_no_uint16_overflow() {
-    // Worst case: both inputs at 255. Intermediate must fit in uint16_t.
-    uint32_t max_intermediate = (uint32_t)255 * 154 + (uint32_t)255 * 102;
-    TEST_ASSERT_LESS_THAN((uint32_t)65536, max_intermediate);  // 65280 < 65536
+void test_cool_band_centred_on_setting_and_clamped_at_both_ends() {
+    CoolBand b = coolBand(COOLING_DEFAULT);
+    TEST_ASSERT_EQUAL_UINT8(COOLING_DEFAULT - COOLING_VARIANCE, b.lo);
+    TEST_ASSERT_EQUAL_UINT8(COOLING_DEFAULT + COOLING_VARIANCE, b.hi);
+    b = coolBand(COOLING_VARIANCE - 1);
+    TEST_ASSERT_EQUAL_UINT8(0, b.lo);               // no uint8 underflow
+    b = coolBand(250);
+    TEST_ASSERT_EQUAL_UINT8(255, b.hi);             // no uint8 overflow
 }
 
-// --- Per-row cooling formula (recalcCooling in fire.cpp) --------------------
-// Formula: coolMax = (r * COOLING_ROW_SCALE) / ROWS + COOLING_ROW_BIAS
-//          where r = random8(lo, hi), lo = max(0, cooling-VAR), hi = min(255, cooling+VAR)
-
-void test_cool_formula_always_at_least_bias() {
-    // Even at the lowest possible random sample (lo at COOLING_MIN), result >= BIAS.
-    const int lo = COOLING_MIN - COOLING_VARIANCE;  // 20-10 = 10
-    const uint8_t at_lo = (uint8_t)((lo * COOLING_ROW_SCALE) / ROWS + COOLING_ROW_BIAS);
-    TEST_ASSERT_GREATER_OR_EQUAL(COOLING_ROW_BIAS, at_lo);
+void test_cool_band_is_never_empty() {
+    // recalcCooling() takes esp_random() % (hi - lo): a zero width would trap.
+    for (int c = 0; c < 256; c++) {
+        const CoolBand b = coolBand((uint8_t)c);
+        TEST_ASSERT_TRUE(b.hi > b.lo);
+        TEST_ASSERT_TRUE(b.hi - b.lo >= COOLING_VARIANCE);
+    }
 }
 
-void test_cool_formula_higher_cooling_raises_coolmax() {
-    // coolMax at COOLING_MAX min-sample > coolMax at COOLING_MIN max-sample,
-    // i.e. the ranges don't overlap across the full parameter span.
-    const int lo_max = COOLING_MAX - COOLING_VARIANCE;       // 150-10 = 140
-    const int hi_min = COOLING_MIN + COOLING_VARIANCE;       // 20+10  = 30
-    const uint8_t at_max_lo  = (uint8_t)((lo_max * COOLING_ROW_SCALE) / ROWS + COOLING_ROW_BIAS);
-    const uint8_t at_min_hi  = (uint8_t)((hi_min * COOLING_ROW_SCALE) / ROWS + COOLING_ROW_BIAS);
-    TEST_ASSERT_GREATER_THAN(at_min_hi, at_max_lo);
+void test_cool_max_has_a_floor_and_grows_with_the_draw() {
+    TEST_ASSERT_EQUAL_UINT8(COOLING_ROW_BIAS, coolMaxFor(0));
+    for (uint32_t d = 1; d < 255; d++)
+        TEST_ASSERT_TRUE(coolMaxFor(d) >= coolMaxFor(d - 1));
+    // The strongest setting's ceiling still fits random8()'s range with room to spare.
+    const CoolBand top = coolBand(COOLING_MAX);
+    TEST_ASSERT_TRUE(coolMaxFor(top.hi - 1) < 128);
 }
 
-void test_cool_lo_clamp_prevents_underflow() {
-    // If cooling < COOLING_VARIANCE, lo would underflow uint8 without the guard.
-    // fire.cpp: lo = (cooling > COOLING_VARIANCE) ? cooling - COOLING_VARIANCE : 0
-    const uint8_t low_cooling = COOLING_VARIANCE - 1;  // 9 — below the guard threshold
-    const uint8_t lo = (low_cooling > COOLING_VARIANCE) ? low_cooling - COOLING_VARIANCE : 0;
-    TEST_ASSERT_EQUAL_INT(0, lo);
+void test_higher_cooling_setting_raises_every_row_ceiling() {
+    const CoolBand lo = coolBand(COOLING_MIN), hi = coolBand(COOLING_MAX);
+    TEST_ASSERT_TRUE(coolMaxFor(hi.lo) > coolMaxFor(lo.hi - 1));
 }
-
-// --- Spark constants ---------------------------------------------------------
 
 void test_spark_base_rows_within_grid() {
     // Sparks must only touch the bottom SPARK_BASE_ROWS rows; must be within [0, ROWS).
@@ -897,16 +883,13 @@ int main() {
     RUN_TEST(test_bright_to_raw_low_clamps_to_floor);
     RUN_TEST(test_bright_to_raw_is_monotonic);
 
-    RUN_TEST(test_qadd8_saturates_at_255);
-    RUN_TEST(test_qadd8_no_saturation);
-    RUN_TEST(test_qsub8_saturates_at_0);
-    RUN_TEST(test_qsub8_no_saturation);
-    RUN_TEST(test_convection_coefficients_sum_to_256);
-    RUN_TEST(test_convection_blend_known_inputs);
-    RUN_TEST(test_convection_no_uint16_overflow);
-    RUN_TEST(test_cool_formula_always_at_least_bias);
-    RUN_TEST(test_cool_formula_higher_cooling_raises_coolmax);
-    RUN_TEST(test_cool_lo_clamp_prevents_underflow);
+    RUN_TEST(test_convect_uniform_field_stays_uniform);
+    RUN_TEST(test_convect_weights_the_nearer_row_more);
+    RUN_TEST(test_convect_stays_between_its_inputs_and_is_monotonic);
+    RUN_TEST(test_cool_band_centred_on_setting_and_clamped_at_both_ends);
+    RUN_TEST(test_cool_band_is_never_empty);
+    RUN_TEST(test_cool_max_has_a_floor_and_grows_with_the_draw);
+    RUN_TEST(test_higher_cooling_setting_raises_every_row_ceiling);
     RUN_TEST(test_spark_base_rows_within_grid);
     RUN_TEST(test_spark_heat_range_positive);
 

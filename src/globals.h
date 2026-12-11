@@ -43,6 +43,10 @@ extern std::atomic<uint8_t>  uiSparking;
 extern std::atomic<uint8_t>  uiBlend;
 extern std::atomic<uint8_t>  uiTheme;
 extern std::atomic<uint8_t>  uiFx;       // 0 .. FX_COUNT-1: FX_FIRE, FX_LAVA, FX_AURORA, FX_FIREFLIES
+// The brightness an MQTT / Home Assistant "ON" restores: the last non-zero
+// brightness from any source (web, MQTT, preset, Reset), kept in NVS as
+// "bright_on" so it survives a reboot. Core 1 only, hence not atomic.
+extern uint8_t               lastOnBright;
 extern std::atomic<uint8_t>  appliedRaw;
 extern std::atomic<uint32_t> currentPowerMw;  // milliwatts
 extern std::atomic<bool>     updatePending;

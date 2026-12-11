@@ -18,8 +18,8 @@ pio run -e esp32s3 -t upload && pio device monitor   # flash + monitor
 
 ```bash
 make test                    # all suites; or individually:
-make -C test/native          # C++ unit tests (Unity): text_utils, ota_utils, mqtt_state, fire/palette formulas
-node test/test_ui.js         # UI JS tests (node:test): DD table, dynDesc
+make -C test/native          # C++ unit tests (Unity): text_utils, ota_utils, mqtt_state, fire_math (palette, convection, cooling)
+node test/test_ui.js         # UI tables and helpers on the real scripts: DD/dynDesc, xf, ps, kAmb
 node --test 'test/ui/*.test.js'  # real ui/js scripts on a virtual clock: polling, sliders, OTA, presets, sheets, lang/MQTT
 make mutants                 # every fixed UI bug re-introduced; the behaviour suite must fail on each
 python3 -m pytest test/ -q   # build scripts + config.h↔UI consistency (test_consistency.py)
@@ -54,7 +54,7 @@ src/
   mqtt.cpp      — MQTT client (PubSubClient): connect/reconnect, subscribe firelamp/set, publish firelamp/state
   mqtt.h        — mqttPublishState(), initMqtt(), serviceMqtt(), registerMqttHandlers()
   flash.cpp     — /flash manual firmware upload (browser → lamp, no GitHub TLS) recovery endpoint
-  pwa.cpp       — PWA assets: manifest.json + service worker (sw.js)
+  pwa.cpp       — PWA manifest (manifest.json)
 ui/
   index.html    — HTML structure (opens in browser for preview; link/script tags load source files)
   css/          — 7 CSS files (base, sliders, buttons, modal, themes, presets, sheet)
@@ -93,7 +93,7 @@ The browser polls `/state` every 5 s (`poll.js`). The poll is skipped while the 
 
 **Browser offline detection**: `pullFails` increments on each failed `/state` fetch; `showOffline()` fires at 3 consecutive failures (~15 s). Any successful `/state` response (even one discarded by the slider gate), or `/loadpreset` resets `pullFails` and calls `hideOffline()`.
 
-**PWA / Service Worker**: The lamp is installable as a home-screen app on iOS and Android. A Service Worker served from `GET /sw.js` (PROGMEM, `Cache-Control: no-cache`) uses a network-first, cache-fallback strategy. On install the SW pre-caches `/`. When the lamp is off and the user opens the PWA, the navigation request falls back to the cached page so the UI renders (and shows the offline banner) instead of a blank screen. **Caveat:** browsers expose `navigator.serviceWorker` only in secure contexts, and the lamp is served over plain HTTP (`http://firelamp.local` or its IP), so on a real lamp the worker never registers and this offline fallback does not run; the page is still installable as a bookmark-style home-screen app. It would work behind an HTTPS reverse proxy or a browser flag that treats the origin as secure. API requests (`/state`, `/setb`, …) are not intercepted on failure — they reject normally so the existing offline-banner logic fires. The SW scope is `/` (`Service-Worker-Allowed: /` header).
+**Home-screen app**: `GET /manifest.json` (PROGMEM) makes the page installable as a home-screen app on iOS and Android. There is no service worker: browsers expose `navigator.serviceWorker` only in secure contexts, and the lamp is served over plain HTTP (`http://firelamp.local` or its IP), so one could never register; it was removed rather than kept as dead code. With the lamp off, an installed app shows the browser's own offline page.
 
 ### WiFi & provisioning
 The lamp features an **instant boot** architecture: `LEDTask` starts immediately from `setup()` using the last saved palette, providing light within milliseconds of power-on. A pulsing progress bar masks the heavy WiFi radio interrupts while `startNetwork()` joins the network in the background on Core 1.
@@ -118,7 +118,7 @@ Before any self-restart (OTA, `/flash`, `/resetwifi`) the firmware drives the st
 **Config** is stored in the `mqtt` NVS namespace (`ip`, `pt`, `u`, `p`, `t`). Password is write-only: `GET /getmqtt` returns `p_set: true/false` but never the plaintext value. Sending `p=-` clears a saved password. All string fields are clamped to 64 chars at write time to prevent NVS exhaustion.
 
 **Topics** (default prefix `firelamp`, configurable):
-- `firelamp/set` — subscribed; accepts a JSON payload with any subset of `state` (ON/OFF), `b`, `c`, `co`, `sp`, `bl`, `th`, `fx` (0 = flames, 1 = lava lamp, 2 = aurora, 3 = fireflies). Numbers may be integers or floats (`60.0` from a Home Assistant template is accepted and truncated). State OFF saves the current brightness and sets it to 0; ON restores it.
+- `firelamp/set` — subscribed; accepts a JSON payload with any subset of `state` (ON/OFF), `b`, `c`, `co`, `sp`, `bl`, `th`, `fx` (0 = flames, 1 = lava lamp, 2 = aurora, 3 = fireflies). Numbers may be integers or floats (`60.0` from a Home Assistant template is accepted and truncated). State OFF saves the current brightness and sets it to 0; ON restores it. The restore point (`lastOnBright`) is the last non-zero brightness from any source — web slider, MQTT, preset or Reset — and is saved in NVS as `bright_on`, so ON brings back the previous brightness after a reboot or after the web slider was dragged to 0, not 100.
 - `firelamp/state` — published **retained** after every received command and on reconnect; mirrors the full lamp state, so an HA restart repopulates the entity immediately.
 - `firelamp/avail` — retained availability. `online` is published on connect; `offline` is the broker-held last will, so a power cut marks the lamp unavailable instead of leaving it stuck "on".
 - `homeassistant/light/firelamp_<mac>/config` — retained HA MQTT Discovery config published on every connect; HA auto-creates a light entity (on/off + brightness, `bri_scl: 100`). Retained delivery covers HA restarts. The payload (~700 B) exceeds PubSubClient's 256 B default buffer — `initMqtt()` calls `setBufferSize(1024)`.
@@ -126,7 +126,7 @@ Before any self-restart (OTA, `/flash`, `/resetwifi`) the firmware drives the st
 **Reconnect loop** in `serviceMqtt()` retries after `MQTT_RECONNECT_MIN_MS` (5 s) and doubles the wait after each failure up to `MQTT_RECONNECT_MAX_MS` (60 s); `initMqtt()` resets it, so a corrected config is tried at once. It connects with a MAC-derived `clientId` (`firelamp_<mac24>`). The id must be stable: with a last-will attached, a random id would let a reconnect after a WiFi blip run as a second client while the broker still holds the old session, so the old session's will would fire *after* the new birth message and pin a live lamp to `offline`. A fixed id forces a session takeover instead. `initMqtt()` is called once at boot and again after each `POST /setmqtt` to apply new credentials without a reboot.
 
 ### NVS persistence
-UI parameters (`bright2`, `contrast`, `cooling`, `sparking`, `blend`, `theme`, `fx`) are written to the `lamp` NVS namespace after 2.5 s of inactivity (`NVS_COMMIT_DELAY_MS`) to avoid flash wear from slider dragging.
+UI parameters (`bright2`, `contrast`, `cooling`, `sparking`, `blend`, `theme`, `fx`), plus the MQTT ON restore point `bright_on`, are written to the `lamp` NVS namespace after 2.5 s of inactivity (`NVS_COMMIT_DELAY_MS`) to avoid flash wear from slider dragging.
 
 MQTT credentials are written immediately on `POST /setmqtt` (not deferred) since they are set infrequently.
 
@@ -197,7 +197,6 @@ All state-mutating endpoints require header `X-Requested-With: firelamp` (CSRF).
 | `GET /resetwifi` | — | clear credentials + reboot |
 | `POST /setmqtt` | `ip,pt,u,p,t` | save MQTT broker config; `p=-` clears stored password |
 | `GET /getmqtt` | — | `{"ip","pt","u","p_set":bool,"t"}` — password never returned |
-| `GET /sw.js` | — | Service Worker script (no CSRF required; `Cache-Control: no-cache`) |
 | `GET /` | — | the UI page (PROGMEM) + inline init script with current params |
 | `GET /manifest.json` | — | PWA manifest (no CSRF) |
 | `GET /log` | — | last 30 log lines as HTML, auto-refresh (no CSRF) |

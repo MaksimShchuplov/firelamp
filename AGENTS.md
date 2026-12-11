@@ -53,7 +53,7 @@ bool   isWebRequest();                              // CSRF guard — add at top
 bool   parseIntArg(const char*, int lo, int hi, int&); // parse + range-check query param
 String jsonEscape(const String&);                   // escape for JSON string value
 void   sendVal();                                   // send current lamp state {b,c,co,sp,w,bl,th,fx,upd}
-bool   flushPrefs();                                // write the 7 UI params (b,c,co,sp,bl,th,fx) to NVS
+bool   flushPrefs();                                // write the 7 UI params (b,c,co,sp,bl,th,fx) + bright_on to NVS
 void   markDirty();                                 // (globals.h inline) mark NVS dirty, reset debounce
 ```
 
@@ -79,7 +79,7 @@ static void handleXxx() {
 }
 ```
 
-CSRF exceptions (read-only, no outbound requests): `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/sw.js`, `/manifest.json`.
+CSRF exceptions (read-only, no outbound requests): `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/manifest.json`.
 `/debug` keeps the guard — it exposes SSID, heap stats, and all tuning params.
 
 ## Code style

@@ -35,6 +35,10 @@ void loadSettings() {
     uiBlend    = (uint8_t)constrain((int)uiBlend,    BLEND_MIN,    BLEND_MAX);
     uiTheme    = (uint8_t)constrain((int)uiTheme,    0,            THEME_COUNT - 1);
     uiFx       = (uint8_t)constrain((int)uiFx,       0,            FX_COUNT - 1);
+    // A saved brightness of 0 (switched off) must not become the ON restore
+    // point; before the first flush the key is absent and ON gives the default.
+    lastOnBright = uiBright > 0 ? (uint8_t)uiBright
+                 : (uint8_t)constrain((int)prefs.getUChar("bright_on", BRIGHT_DEFAULT), 1, BRIGHT_MAX);
     applyBrightness();
     buildHeatPalette();
     recalcCooling();

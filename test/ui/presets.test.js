@@ -412,6 +412,52 @@ describe('import', () => {
     assert.equal(ui.el('prfile').value, '');
   });
 
+  test('a JSON file that is not an array is rejected like a non-JSON file', async () => {
+    for (const content of ['{"slot":0,"name":"A"}', '"[]"', 'null']) {
+      const ui = await boot();
+      await importFile(ui, content);
+      assert.deepEqual(ui.alerts, ['Invalid presets file'], content);
+      assert.equal(ui.callsTo('/savepreset').length, 0, content);
+    }
+  });
+
+  test('entries that are not objects, or lack a numeric slot or a name, are skipped', async () => {
+    const ui = await boot();
+    await importFile(ui, [null, false, 7, { name: 'NoSlot' }, { slot: '2', name: 'StringSlot' },
+      { slot: 1 }, { slot: 1, name: '' }, { slot: 5, name: 'Kept' }]);
+    assert.deepEqual(ui.callsTo('/savepreset').map(c => c.url), ['/savepreset?slot=5&name=Kept&imp=1']);
+  });
+
+  test('boundary slots 0 and 7 are accepted', async () => {
+    const ui = await boot();
+    await importFile(ui, [{ slot: 0, name: 'First' }, { slot: 7, name: 'Last' }]);
+    await ui.respond(ui.last('/savepreset'), { ok: true });
+    assert.deepEqual(ui.callsTo('/savepreset').map(c => c.url),
+      ['/savepreset?slot=0&name=First&imp=1', '/savepreset?slot=7&name=Last&imp=1']);
+  });
+
+  test('only numeric values of known keys are sent, the effect included', async () => {
+    const ui = await boot();
+    await importFile(ui, [{ slot: 2, name: 'Mix', b: '40', c: 55, fx: 3, th: null, extra: 9, w: 12 }]);
+    assert.equal(ui.last('/savepreset').url, '/savepreset?slot=2&name=Mix&c=55&fx=3&imp=1');
+  });
+
+  test('names are clamped to 15 codepoints, so an emoji is never split into a lone surrogate', async () => {
+    const ui = await boot();
+    // 14 ASCII + an emoji: the 15th UTF-16 unit is the emoji's high surrogate.
+    await importFile(ui, [{ slot: 0, name: 'A'.repeat(14) + '🔥tail' }]);
+    assert.equal(ui.alerts.length, 0, 'no URIError from encodeURIComponent');
+    assert.equal(nameParam(ui.last('/savepreset')), 'A'.repeat(14) + '🔥');
+  });
+
+  test('special characters in an imported name are percent-encoded', async () => {
+    const ui = await boot();
+    await importFile(ui, [{ slot: 0, name: 'R&B #1+x=y' }]);
+    assert.equal(ui.last('/savepreset').url,
+      '/savepreset?slot=0&name=' + encodeURIComponent('R&B #1+x=y') + '&imp=1');
+    assert.equal(nameParam(ui.last('/savepreset')), 'R&B #1+x=y');
+  });
+
   test('a non-JSON file shows the "Invalid presets file" alert and sends nothing', async () => {
     const ui = await boot();
     await importFile(ui, 'not json');

@@ -27,7 +27,7 @@
 - Four effects: a fire simulation, a lava lamp (wax blobs that rise, merge and sink), an aurora (northern-light curtains under faint stars) and fireflies (glowing points that wander and flash)
 - Four color themes: Fire, Ember, Plasma, Ice — applied to both effects
 - Responsive web UI served directly from the ESP32 — no CDN, no internet required
-- **PWA** — installable on iOS and Android home screen; works offline (cached UI, offline banner)
+- **Home-screen app** — installable on iOS and Android home screen (web app manifest); an offline banner appears when the lamp stops answering
 - **MQTT** — pub/sub compatible with Home Assistant and any MQTT broker
 - Eight saveable presets with names
 - OTA updates from GitHub Releases — one tap; LED strip shows a download progress bar
@@ -172,7 +172,7 @@ The file travels only over local Wi-Fi — no TLS to GitHub required.
 
 ## Architecture
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the dual-core task split, shared-state concurrency model (double-buffered palette, atomic parameter updates), OTA flow, PWA service worker strategy, and NVS partition layout.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the dual-core task split, shared-state concurrency model (double-buffered palette, atomic parameter updates), OTA flow, and NVS partition layout.
 
 [ROADMAP.md](ROADMAP.md) records deferred work, open questions, and — worth reading before changing how the lamp looks — ideas that were considered and turned down.
 

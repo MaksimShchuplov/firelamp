@@ -24,7 +24,7 @@ These rules exist so AI-assisted edits stay scoped: touch one file, load one fil
 | Preset CRUD | `presets.cpp` only |
 | MQTT broker / config | `mqtt.cpp` + `ui/js/mqtt.js` |
 | Manual flash recovery (`/flash`) | `flash.cpp` only |
-| PWA manifest / service worker | `pwa.cpp` only |
+| PWA manifest | `pwa.cpp` only |
 | Browser poll / offline detection | `ui/js/poll.js` + `ui/js/state.js` |
 | Cross-module signature | `net_helpers.h` + the one relevant `.cpp` |
 
@@ -38,7 +38,7 @@ presets.cpp   →  registerPresetHandlers()  — getpresets, savepreset, loadpre
 ota.cpp       →  registerOtaHandlers()     — checkupdate, update; plus startAutoUpdateTask()
 mqtt.cpp      →  registerMqttHandlers()    — setmqtt, getmqtt; plus initMqtt(), serviceMqtt()
 flash.cpp     →  registerFlashHandlers()   — /flash (GET form + POST upload)
-pwa.cpp       →  registerPwaHandlers()     — manifest.json, sw.js
+pwa.cpp       →  registerPwaHandlers()     — manifest.json
 network.cpp   →  startNetwork() / serviceNetwork() — no handlers, just wiring
 params.cpp    →  PARAMS[] registry         — one row per UI param: key, atomic, default, range, side-effect; drives presets + MQTT JSON apply
 ```
@@ -55,7 +55,7 @@ bool   isWebRequest();                             // CSRF guard — call at top
 bool   parseIntArg(const char*, int lo, int hi, int&); // parse + range-check a query param
 String jsonEscape(const String&);                  // escape for JSON string value
 void   sendVal();                                  // send current lamp state as JSON
-bool   flushPrefs();                               // write the 7 UI params (b,c,co,sp,bl,th,fx) to NVS
+bool   flushPrefs();                               // write the 7 UI params (b,c,co,sp,bl,th,fx) + bright_on to NVS
 inline void markDirty();                           // in globals.h — mark NVS dirty, reset debounce
 ```
 
@@ -86,7 +86,7 @@ static void handleXxx() {
 }
 ```
 
-CSRF guard exceptions (read-only, no outbound requests): `/` (the page), `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/sw.js`, `/manifest.json`, and `GET /flash` (the upload form; the `POST` checks the header).
+CSRF guard exceptions (read-only, no outbound requests): `/` (the page), `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/manifest.json`, and `GET /flash` (the upload form; the `POST` checks the header).
 `/debug` is NOT an exception — it exposes SSID, heap details, and all tuning params, so it keeps the guard.
 
 ## Code style

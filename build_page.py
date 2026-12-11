@@ -82,6 +82,17 @@ def minify_js(s):
     lines = ''.join(out).splitlines()
     return ' '.join(l.strip() for l in lines if l.strip())
 
+def inline_assets(html, css, js):
+    # index.html lists individual <link> and <script> tags for browser preview;
+    # collapse each run into one inline <style> / <script> for the PROGMEM blob.
+    # The replacement is a lambda so backslashes in css/js (e.g. content:'\1')
+    # are not read as regex group references.
+    html = re.sub(r'(<link rel=stylesheet href=css/[^>]+>\n?)+',
+                  lambda m: "<style>" + css + "</style>", html, count=1)
+    html = re.sub(r'(<script src=js/[^>]+></script>\n?)+',
+                  lambda m: "<script>" + js + "</script>", html, count=1)
+    return html
+
 def build_page(source, target, env):
     root   = env["PROJECT_DIR"]
     ui     = os.path.join(root, "ui")
@@ -90,15 +101,7 @@ def build_page(source, target, env):
     css = minify_css("".join(read(os.path.join(ui, p)) for p in CSS_FILES))
     js  = minify_js ("".join(read(os.path.join(ui, p)) for p in JS_FILES))
 
-    html = read(os.path.join(ui, "index.html"))
-
-    # Replace multi-link/script placeholders with single inlined blocks.
-    # index.html lists individual <link> and <script> tags for browser preview;
-    # we collapse them into one <style> and one <script> for the PROGMEM blob.
-    html = re.sub(r'(<link rel=stylesheet href=css/[^>]+>\n?)+',
-                  lambda m: "<style>" + css + "</style>", html, count=1)
-    html = re.sub(r'(<script src=js/[^>]+></script>\n?)+',
-                  lambda m: "<script>" + js + "</script>", html, count=1)
+    html = inline_assets(read(os.path.join(ui, "index.html")), css, js)
 
     manifest_json = read(os.path.join(ui, "manifest.json"))
 

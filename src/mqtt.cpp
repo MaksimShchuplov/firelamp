@@ -82,7 +82,6 @@ void initMqtt() {
             // send 50.5 — and truncate through the (int) cast below.
             bool hadB     = doc["b"].is<int>() || doc["b"].is<float>();
             bool hadState = doc.containsKey("state");
-            static uint8_t last_b = BRIGHT_DEFAULT;
 
             // Brightness is the registry's autoJson=false parameter: it goes
             // through the ON/OFF state machine and setBright()'s gamma path here,
@@ -91,9 +90,9 @@ void initMqtt() {
                 hadB, hadState,
                 hadState ? (const char *)doc["state"] : nullptr,
                 hadB ? (int)doc["b"] : 0,
-                (uint8_t)uiBright.load(std::memory_order_relaxed), last_b);
+                (uint8_t)uiBright.load(std::memory_order_relaxed), lastOnBright);
+            lastOnBright = bd.last_b;
             if (bd.bright >= 0) setBright(bd.bright);
-            last_b = bd.last_b;
 
             bool changed = (hadB || hadState);
             changed |= applyJsonParams(doc);   // c/co/sp/bl/th + their side-effects

@@ -183,11 +183,11 @@ def test_mqtt_discovery_onoff_matches_callback():
 
 def test_preset_name_len_mirrors_config():
     n = _define("PRESET_NAME_MAX_LEN")
-    _TESTUI = (_ROOT / "test" / "test_ui.js").read_text(encoding="utf-8")
-    for label, src in (("presets.js", _PRESETS), ("test_ui.js", _TESTUI)):
-        m = re.search(r"Array\.from\(.*?\)\.slice\(0,\s*(\d+)\)", src)
-        assert m, "%s: no codepoint clamp found" % label
-        assert int(m.group(1)) == n, "%s: clamp %s != PRESET_NAME_MAX_LEN %d" % (label, m.group(1), n)
+    # Both clamps in presets.js: doSave() and the file import.
+    clamps = re.findall(r"Array\.from\(.*?\)\.slice\(0,\s*(\d+)\)", _PRESETS)
+    assert len(clamps) == 2, "presets.js: expected 2 codepoint clamps, found %d" % len(clamps)
+    for c in clamps:
+        assert int(c) == n, "presets.js: clamp %s != PRESET_NAME_MAX_LEN %d" % (c, n)
     tag = re.search(r"<input id=prename[^>]*>", _HTML)
     assert tag, "index.html: #prename input not found"
     assert "maxlength" not in tag.group(0), \
@@ -255,7 +255,28 @@ def test_every_registry_param_is_exposed_everywhere():
         assert handlers.count(field) >= 2, "handlers.cpp: %s must appear in /state and /debug" % k
         assert mqtt.count(field) >= 1, "mqtt.cpp: %s missing from the published state" % k
     flush = re.search(r"bool flushPrefs\(\)\s*\{(.*?)\n\}", handlers, re.S).group(1)
-    assert flush.count("putUChar") == len(keys), "flushPrefs() writes %d values, registry has %d" % (flush.count("putUChar"), len(keys))
+    written = re.findall(r'putUChar\("(\w+)"', flush)
+    # One NVS value per registry param, plus the MQTT "ON" restore point.
+    assert len(written) == len(keys) + 1 and "bright_on" in written, \
+        "flushPrefs() writes %r, registry has %d params" % (written, len(keys))
+    load = re.search(r"void loadSettings\(\)\s*\{(.*?)\n\}", _src("network.cpp"), re.S).group(1)
+    read = set(re.findall(r'getUChar\("(\w+)"', load))
+    assert set(written) <= read, "saved but never loaded back: %r" % sorted(set(written) - read)
+
+
+def test_mqtt_on_restore_point_is_shared_and_persisted():
+    # A function-local static in the MQTT callback forgot web/preset brightness
+    # and reset to 100 on every boot; the restore point is the global instead.
+    mqtt, fire = _src("mqtt.cpp"), _src("fire.cpp")
+    assert "static uint8_t last_b" not in mqtt
+    assert "uiBright.load(std::memory_order_relaxed), lastOnBright)" in mqtt
+    assert "lastOnBright = bd.last_b;" in mqtt
+    set_bright = re.search(r"void setBright\(int v\)\s*\{(.*?)\n\}", fire, re.S).group(1)
+    assert "if (v > 0) lastOnBright = (uint8_t)v;" in set_bright
+    flush = re.search(r"bool flushPrefs\(\)\s*\{(.*?)\n\}", _src("handlers.cpp"), re.S).group(1)
+    assert "if (b > 0) lastOnBright = b;" in flush
+    load = re.search(r"void loadSettings\(\)\s*\{(.*?)\n\}", _src("network.cpp"), re.S).group(1)
+    assert 'getUChar("bright_on", BRIGHT_DEFAULT), 1, BRIGHT_MAX)' in load, "restore point must be 1..BRIGHT_MAX"
 
 
 def test_json_params_accept_floats_like_brightness():

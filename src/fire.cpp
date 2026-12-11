@@ -61,6 +61,7 @@ void applyBrightness() {
 
 void setBright(int v) {
     v = constrain(v, BRIGHT_MIN, BRIGHT_MAX);
+    if (v > 0) lastOnBright = (uint8_t)v;
     if ((uint8_t)v != uiBright) {
         uiBright   = (uint8_t)v;
         markDirty();
@@ -88,14 +89,11 @@ void updateWind() {
 
 // Called from Core 1 only (network handlers). Not reentrant.
 void recalcCooling() {
-    const uint8_t cooling = uiCooling;   // snapshot atomic once — prevents lo/hi split if Core 1 updates mid-loop
-    const uint8_t lo = (cooling > COOLING_VARIANCE) ? cooling - COOLING_VARIANCE : 0;
-    const uint8_t hi = (uint8_t)min((int)cooling + COOLING_VARIANCE, 255);
+    const CoolBand band = coolBand(uiCooling);   // snapshot atomic once — prevents lo/hi split if Core 1 updates mid-loop
     // The hardware RNG, not FastLED's random8(): that one updates a single global
     // seed with a plain read-modify-write, and Core 0 draws from it every frame.
-    // hi - lo >= COOLING_VARIANCE > 0, so the modulo is safe.
     for (int y = 0; y < ROWS; y++)
-        coolMax[y] = (uint8_t)(((lo + esp_random() % (uint32_t)(hi - lo)) * COOLING_ROW_SCALE) / ROWS + COOLING_ROW_BIAS);
+        coolMax[y] = coolMaxFor(band.lo + esp_random() % (uint32_t)(band.hi - band.lo));
 }
 
 void updatePowerCalc() {
@@ -196,9 +194,7 @@ void fireEffect() {
             int nx = x + wind;
             if (nx >= COLUMNS) nx -= COLUMNS;
             else if (nx < 0)   nx += COLUMNS;
-            // *3/5 + *2/5 in Q8 fixed-point: 154/256≈0.602, 102/256=0.398, sum=256/256=1.0
-            heat[y][x] = (uint8_t)(((uint16_t)heat[y1][nx] * 154
-                                  + (uint16_t)heat[y2][nx] * 102) >> 8);
+            heat[y][x] = convectHeat(heat[y1][nx], heat[y2][nx]);
         }
     }
 
