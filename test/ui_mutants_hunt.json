@@ -548,7 +548,7 @@
   "id": "presets/empty-tap-no-save",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "async function loadOrEdit() {\n    if (!presets[slot]?.name) {\n      editPreset(slot);\n",
+  "find": "async function loadOrEdit() {\n    if (!presets[slot]?.name) {\n      editEmptySlot(slot);\n",
   "replace": "async function loadOrEdit() {\n    if (!presets[slot]?.name) {\n",
   "why": "Tapping an empty '+' slot does nothing, so the user cannot save a preset with a tap."
  },

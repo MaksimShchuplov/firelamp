@@ -101,10 +101,10 @@ describe('update check button', () => {
     }
   });
 
-  test('a check that never answers gives up after 60 s and polling resumes', async () => {
+  test('a check that never answers gives up after CHECK_TIMEOUT_MS and polling resumes', async () => {
     const ui = await boot();
     ui.el('chk').click();
-    await ui.advance(59900);
+    await ui.advance(ui.scope.CHECK_TIMEOUT_MS - 100);
     assert.equal(ui.el('chk').textContent, 'Checking...');
     await ui.advance(100);
     assert.equal(ui.el('chk').textContent, 'Network error');
@@ -112,6 +112,16 @@ describe('update check button', () => {
     const polls = ui.callsTo('/state').length;
     await ui.advance(5000);
     assert.equal(ui.callsTo('/state').length, polls + 1);
+  });
+
+  // fetchVersionInfo() can chain the API lookup, the API version.json GET and the
+  // direct fallback with its ~11 s redirect, each hop with its own 15 s timeout.
+  test('a check the firmware answers only after 100 s is still shown', async () => {
+    const ui = await boot();
+    ui.el('chk').click();
+    await ui.advance(100000);
+    await ui.respond(ui.last('/checkupdate'), { current: 'aaa', latest: 'bbb', update_available: true });
+    assert.equal(ui.el('chk').textContent, 'Install Update ↑');
   });
 
   test('a dropped /checkupdate request leaves the button enabled so the user can retry', async () => {

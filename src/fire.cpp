@@ -109,7 +109,7 @@ void updatePowerCalc() {
 }
 
 void fireEffect() {
-    // Core 0 only. Reset by every frame the fire does not draw; see effectiveBlend().
+    // Core 0 only. Reset by every frame the fire does not draw; see fireBlendStep().
     static uint16_t fireFrames = 0;
 
     // Checked first: a pending self-restart must win over every other render
@@ -218,8 +218,7 @@ void fireEffect() {
     // 4. Render with temporal blend.
     // Snapshot activePal once — a mid-frame flip must not split palette reads.
     const CRGB    *pal   = heatPalette[activePal.load(std::memory_order_acquire) & 1];
-    const uint8_t  blend = effectiveBlend(uiBlend.load(std::memory_order_relaxed), fireFrames);
-    if (fireFrames < FIRE_WARMUP_FRAMES) fireFrames++;
+    const uint8_t  blend = fireBlendStep(uiBlend.load(std::memory_order_relaxed), fireFrames);
     for (int y = 0; y < ROWS; y++) {
         const uint16_t base = (uint16_t)(ROWS - 1 - y) * COLUMNS;
         for (int x = 0; x < COLUMNS; x++)

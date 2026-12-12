@@ -7,7 +7,7 @@
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { boot, val, moveSlider, loadUI, EMPTY_SLOTS } = require('../ui_helpers.js');
+const { boot, val, moveSlider, loadUI, EMPTY_SLOTS, tapEmptySlot } = require('../ui_helpers.js');
 
 const attr = (ui, id, k) => ui.el(id).getAttribute(k);
 
@@ -198,7 +198,7 @@ describe('preset save and import (presets.js)', () => {
 
   test('a plain save from the UI does not send imp', async () => {
     const ui = await boot();
-    ui.el('pr2').dispatch('click');                    // empty slot -> name prompt
+    await tapEmptySlot(ui, 2);                    // empty slot -> name prompt
     ui.el('prename').value = 'Mine';
     ui.el('presave').click();
     assert.equal(ui.last('/savepreset').url, '/savepreset?slot=2&name=Mine');
@@ -206,11 +206,11 @@ describe('preset save and import (presets.js)', () => {
 
   test('a slow answer for one slot does not cancel the edit of another', async () => {
     const ui = await boot();
-    ui.el('pr1').dispatch('click');
+    await tapEmptySlot(ui, 1);
     ui.el('prename').value = 'One';
     ui.el('presave').click();
     const first = ui.last('/savepreset');
-    ui.el('pr2').dispatch('click');                    // second edit starts while the first is in flight
+    await tapEmptySlot(ui, 2);                    // second edit starts while the first is in flight
     ui.el('prename').value = 'Two';
     await ui.respond(first, { ok: true });
     ui.el('presave').click();
@@ -219,10 +219,10 @@ describe('preset save and import (presets.js)', () => {
 
   test('an aborted save does not cancel a later edit of the SAME slot', async () => {
     const ui = await boot();
-    ui.el('pr1').dispatch('click');
+    await tapEmptySlot(ui, 1);
     ui.el('prename').value = 'First';
     ui.el('presave').click();                          // save for slot 1 in flight
-    ui.el('pr1').dispatch('click');                    // user reopens slot 1 for a new edit
+    await tapEmptySlot(ui, 1);                    // user reopens slot 1 for a new edit
     ui.el('prename').value = 'Second';
     await ui.advance(8000);                            // the first request is aborted
     await ui.flush();
@@ -232,7 +232,7 @@ describe('preset save and import (presets.js)', () => {
 
   test('a failed or aborted save refreshes the list, since the lamp may have applied it', async () => {
     const ui = await boot();
-    ui.el('pr1').dispatch('click');
+    await tapEmptySlot(ui, 1);
     ui.el('prename').value = 'Slow';
     ui.el('presave').click();
     const before = ui.callsTo('/getpresets').length;

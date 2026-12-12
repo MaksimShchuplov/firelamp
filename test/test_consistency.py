@@ -474,3 +474,46 @@ def test_fallback_portal_is_time_gated_and_non_blocking():
     fallback = _define("WIFI_PORTAL_FALLBACK_MS")
     assert fallback >= 5 * 60 * 1000, "a short router outage must not open the AP"
     assert fallback > 4 * _define("WIFI_RETRY_MS")
+
+
+def _fire_effect_body():
+    src = re.sub(r"//[^\n]*", "", _src("fire.cpp"))
+    start = src.index("{", src.index("void fireEffect()")) + 1
+    depth = 1
+    for i in range(start, len(src)):
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        if depth == 0:
+            return src[start:i]
+    raise AssertionError("fire.cpp: unbalanced fireEffect()")
+
+
+def test_every_frame_the_fire_does_not_draw_restarts_its_warm_up():
+    # At Blend 0 nblend writes nothing, so a branch that leaves another frame in
+    # leds[] without zeroing fireFrames would freeze that frame instead of the
+    # flames. fireBlendStep() is unit-tested natively; the resets live only here.
+    body = _fire_effect_body()
+    step = body.index("fireBlendStep(uiBlend.load(std::memory_order_relaxed), fireFrames)")
+    assert "effectiveBlend(" not in body, "the fire step must go through fireBlendStep()"
+    assert re.search(r"static\s+uint16_t\s+fireFrames\s*=\s*0;", body)
+    assert len(re.findall(r"\bfireFrames\b(?!\s*=\s*0;)", body)) == 1, \
+        "fireFrames may only be declared, reset to 0 and passed to fireBlendStep()"
+
+    blocks, depth, open_at = [], 0, None
+    for i, ch in enumerate(body):
+        if ch == "{":
+            depth += 1
+            if depth == 1:
+                open_at = i
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                blocks.append((open_at, i))
+    early = [m.start() for m in re.finditer(r"\breturn\s*;", body) if m.start() < step]
+    assert len(early) >= 4, "expected the blanking, boot, OTA and other-effect returns"
+    for pos in early:
+        block = next((body[a:b] for a, b in blocks if a < pos < b), None)
+        assert block is not None, "an early return outside a branch skips the fire step for good"
+        assert re.search(r"\bfireFrames\s*=\s*0;", block), \
+            "fireEffect(): a branch returning before the fire step does not reset fireFrames:\n" + block[:200]
+    for renderer in ("FastLED.clear()", "lavaEffect()", "auroraEffect()", "firefliesEffect()"):
+        assert renderer in body[:step], renderer

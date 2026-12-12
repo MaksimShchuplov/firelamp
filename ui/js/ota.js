@@ -4,9 +4,12 @@ const OTA_LOCKED_IDS = [
 ];
 const UPDATE_FAILED = ['Update failed. Refresh the page to try again.', 'Обновление не удалось. Обновите страницу.'];
 // Bounds the wait on /checkupdate, which pauses polling: a lamp unplugged mid-check
-// would otherwise leave the page paused with no offline banner. Well above the
-// firmware's worst case (release lookup + version.json, 15 s each).
-const CHECK_TIMEOUT_MS = 60000;
+// would otherwise leave the page paused with no offline banner. It must outlast the
+// firmware's slowest chain: the API release lookup, the API version.json GET and its
+// redirect, then the direct version.json fallback, whose redirect alone took ~11 s.
+// That is up to five TLS connections, each with its own connect timeout and a 15 s
+// HTTP_TIMEOUT_MS that restarts per hop: 75 s and more in the tail.
+const CHECK_TIMEOUT_MS = 120000;
 let otaActive = false;
 let otaStartVersion = '';
 let otaStartBuildN = 0;

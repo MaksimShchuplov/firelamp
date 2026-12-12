@@ -235,8 +235,9 @@
 // nblend(…, 0) is a no-op, so at Blend 0 the flames would never replace a boot
 // bar, OTA bar or another effect's last frame. For this many frames after one,
 // the fire renders at BLEND_DEFAULT instead, then freezes. ~2 s at 40 FPS: an
-// empty heat field reaches the top row in ~40 frames, and blend 50 converges
-// the strip in ~10 more.
+// empty heat field reaches the top row in ~40 frames, and FastLED's blend8 at
+// 50 takes ~15 more to bring a full-scale channel within 8 of the flames and
+// ~21 to land on them exactly.
 #define FIRE_WARMUP_FRAMES      80
 
 // ---- Palette double-buffer ---------------------------------------------------

@@ -6,7 +6,7 @@
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { loadUI, EMPTY_SLOTS, FILLED, boot, moveSlider, sheetButton } = require('../ui_helpers.js');
+const { loadUI, EMPTY_SLOTS, FILLED, boot, moveSlider, sheetButton, tapEmptySlot } = require('../ui_helpers.js');
 
 const CSRF = 'firelamp';
 const isShown = (ui, id) => ui.el(id).classList.contains('show');
@@ -19,7 +19,7 @@ function slotsWith(fills) {
     ? { slot: s.slot, name: fills[s.slot], b: 40, c: 50, co: 46, sp: 26, bl: 50, th: 0 } : s));
 }
 
-/** Tap (click) an empty slot: opens the name box for it. */
+/** Tap (click) a slot without answering anything it requests. */
 async function tapSlot(ui, slot) { ui.el('pr' + slot).dispatch('click'); await ui.flush(); }
 
 /** Hold the mouse on a preset long enough to trigger the long-press action. */
@@ -153,6 +153,85 @@ describe('a slot list that failed to load', () => {
 });
 
 // ===========================================================================
+// A '+' from a list that loaded fine can still be stale: another phone may have saved
+// into that slot since, and the lamp's /savepreset overwrites without asking.
+describe('a "+" slot the cached list shows as empty', () => {
+  test('filled on the lamp since: a tap shows the fresh list and neither opens Save nor saves', async () => {
+    const ui = await boot();                               // slot 0 shows '+'
+    await tapSlot(ui, 0);
+    assert.equal(ui.callsTo('/getpresets').length, 2, 'the tap refetched the list');
+    assert.equal(isShown(ui, 'prein'), false, 'no Save editor before the fresh answer');
+    await ui.respond(ui.last('/getpresets'), FILLED);       // another phone saved "Cozy"
+    assert.equal(isShown(ui, 'prein'), false, 'no Save editor over the filled slot');
+    assert.equal(ui.el('pr0').textContent, 'Cozy', 'the fresh list is shown');
+    ui.el('presave').click();
+    await ui.flush();
+    assert.equal(ui.callsTo('/savepreset').length, 0, '"Cozy" is not overwritten');
+    assert.equal(ui.callsTo('/loadpreset').length, 0, 'and not loaded either');
+  });
+
+  test('filled on the lamp since: a long press does not open Save either', async () => {
+    const ui = await boot();
+    await longPress(ui, 0);
+    await ui.respond(ui.last('/getpresets'), FILLED);
+    assert.equal(isShown(ui, 'prein'), false);
+    assert.equal(isShown(ui, 'sheet'), false, 'the action sheet waits for a new press');
+    assert.equal(ui.el('pr0').textContent, 'Cozy');
+  });
+
+  test('still empty on the lamp: the tap opens the name box once the fresh list says so', async () => {
+    const ui = await boot();
+    await tapSlot(ui, 0);
+    assert.equal(isShown(ui, 'prein'), false);
+    await ui.respond(ui.last('/getpresets'), EMPTY_SLOTS);
+    assert.equal(isShown(ui, 'prein'), true);
+    assert.equal(ui.el('prename').value, 'Preset 1');
+  });
+
+  test('still empty on the lamp: a long press opens the name box too', async () => {
+    const ui = await boot();
+    await longPress(ui, 0);
+    await ui.respond(ui.last('/getpresets'), EMPTY_SLOTS);
+    assert.equal(isShown(ui, 'prein'), true);
+  });
+
+  test('the refetch fails: no name box, since the cached "+" may be stale', async () => {
+    const ui = await boot();
+    await tapSlot(ui, 0);
+    await ui.fail(ui.last('/getpresets'));
+    assert.equal(isShown(ui, 'prein'), false);
+    ui.el('presave').click();
+    await ui.flush();
+    assert.equal(ui.callsTo('/savepreset').length, 0);
+  });
+
+  test('the refetch answers with an error status: no name box', async () => {
+    const ui = await boot();
+    await tapSlot(ui, 0);
+    await ui.respond(ui.last('/getpresets'), EMPTY_SLOTS, 503);
+    assert.equal(isShown(ui, 'prein'), false);
+  });
+
+  test('the refetch hangs: no name box, even after it is aborted', async () => {
+    const ui = await boot();
+    await tapSlot(ui, 0);
+    await ui.advance(10000);
+    assert.equal(isShown(ui, 'prein'), false);
+  });
+
+  test('"Save to this slot" on a filled slot still overwrites deliberately, with no refetch', async () => {
+    const ui = await boot({ presets: FILLED });
+    await longPress(ui, 0);
+    const before = ui.callsTo('/getpresets').length;
+    sheetButton(ui, 'Save to this slot').click();
+    await ui.flush();
+    assert.equal(ui.callsTo('/getpresets').length, before);
+    await typeAndSave(ui, 'Warm');
+    assert.equal(ui.last('/savepreset').url, '/savepreset?slot=0&name=Warm');
+  });
+});
+
+// ===========================================================================
 describe('pointer gestures on a preset button', () => {
   test('a slow synthetic click (300 ms after touchend) does not load the preset twice', async () => {
     const ui = await boot({ presets: FILLED });
@@ -206,7 +285,7 @@ describe('pointer gestures on a preset button', () => {
 describe('name box prefill', () => {
   test('tapping an empty slot opens the name box with a 1-based default name', async () => {
     const ui = await boot();
-    await tapSlot(ui, 1);
+    await tapEmptySlot(ui, 1);
     assert.ok(isShown(ui, 'prein'));
     assert.equal(ui.el('prename').value, 'Preset 2');
     assert.equal(ui.el('prename').placeholder, 'Name...');
@@ -214,7 +293,7 @@ describe('name box prefill', () => {
 
   test('in Russian the default name is "Пресет N"', async () => {
     const ui = await boot({ lang: 'ru' });
-    await tapSlot(ui, 0);
+    await tapEmptySlot(ui, 0);
     assert.equal(ui.el('prename').value, 'Пресет 1');
   });
 
@@ -234,7 +313,7 @@ describe('name box prefill', () => {
 describe('saving a preset', () => {
   test('save sends slot and name with the CSRF header, closes the box and highlights the slot', async () => {
     const ui = await boot();
-    await tapSlot(ui, 1);
+    await tapEmptySlot(ui, 1);
     await typeAndSave(ui, 'Night');
     assert.equal(isShown(ui, 'prein'), false, 'box closes on save');
     const call = ui.last('/savepreset');
@@ -248,21 +327,21 @@ describe('saving a preset', () => {
 
   test('names are trimmed and clamped to 15 codepoints (emoji count as one)', async () => {
     const ui = await boot();
-    await tapSlot(ui, 0);
+    await tapEmptySlot(ui, 0);
     await typeAndSave(ui, '  ' + '🔥'.repeat(14) + 'XYZ  ');
     assert.equal(nameParam(ui.last('/savepreset')), '🔥'.repeat(14) + 'X');
   });
 
   test('surrounding spaces do not count toward the 15-character limit', async () => {
     const ui = await boot();
-    await tapSlot(ui, 0);
+    await tapEmptySlot(ui, 0);
     await typeAndSave(ui, '   abcdefghijklmno   ');
     assert.equal(nameParam(ui.last('/savepreset')), 'abcdefghijklmno');
   });
 
   test('names with &, # and + reach the lamp intact', async () => {
     const ui = await boot();
-    await tapSlot(ui, 0);
+    await tapEmptySlot(ui, 0);
     await typeAndSave(ui, 'R&B #1+x');
     const call = ui.last('/savepreset');
     assert.equal(call.url, '/savepreset?slot=0&name=' + encodeURIComponent('R&B #1+x'));
@@ -271,7 +350,7 @@ describe('saving a preset', () => {
 
   test('an empty or whitespace-only name is refused: no request, box stays open and focused', async () => {
     const ui = await boot();
-    await tapSlot(ui, 0);
+    await tapEmptySlot(ui, 0);
     await typeAndSave(ui, '');
     assert.equal(ui.callsTo('/savepreset').length, 0);
     assert.ok(isShown(ui, 'prein'));
@@ -289,7 +368,7 @@ describe('saving a preset', () => {
 
   test('Escape closes the name box; a following Enter saves nothing', async () => {
     const ui = await boot();
-    await tapSlot(ui, 3);
+    await tapEmptySlot(ui, 3);
     await key(ui, 'Escape');
     assert.equal(isShown(ui, 'prein'), false);
     await key(ui, 'Enter');
@@ -298,7 +377,7 @@ describe('saving a preset', () => {
 
   test('the cancel button closes the name box and a later save click sends nothing', async () => {
     const ui = await boot();
-    await tapSlot(ui, 3);
+    await tapEmptySlot(ui, 3);
     ui.el('precancel').click();
     assert.equal(isShown(ui, 'prein'), false);
     await typeAndSave(ui, 'Late');
@@ -307,7 +386,7 @@ describe('saving a preset', () => {
 
   test('Enter in the name box saves', async () => {
     const ui = await boot();
-    await tapSlot(ui, 2);
+    await tapEmptySlot(ui, 2);
     ui.el('prename').value = 'Embers';
     await key(ui, 'Enter');
     assert.equal(ui.last('/savepreset').url, '/savepreset?slot=2&name=Embers');
@@ -315,12 +394,12 @@ describe('saving a preset', () => {
 
   test('a second save started within 8 s of a completed one still goes out', async () => {
     const ui = await boot();
-    await tapSlot(ui, 1);
+    await tapEmptySlot(ui, 1);
     await typeAndSave(ui, 'One');
     await ui.respond(ui.last('/savepreset'), { ok: true });
     await ui.respond(ui.last('/getpresets'), slotsWith({ 1: 'One' }));
     await ui.advance(5000);
-    await tapSlot(ui, 2);
+    await tapEmptySlot(ui, 2, slotsWith({ 1: 'One' }));
     ui.el('prename').value = 'Two';
     await ui.advance(4000);                              // past the first save's 8 s timeout
     ui.el('presave').click();
@@ -331,9 +410,9 @@ describe('saving a preset', () => {
 
   test('opening another slot before the save answers still highlights the saved slot', async () => {
     const ui = await boot();
-    await tapSlot(ui, 1);
+    await tapEmptySlot(ui, 1);
     await typeAndSave(ui, 'One');
-    await tapSlot(ui, 2);                                // user opens slot 3's name box meanwhile
+    await tapEmptySlot(ui, 2);                                // user opens slot 3's name box meanwhile
     await ui.respond(ui.last('/savepreset'), { ok: true });
     await ui.respond(ui.last('/getpresets'), slotsWith({ 1: 'One' }));
     assert.equal(isActive(ui, 1), true, 'the saved slot is highlighted');
@@ -342,9 +421,9 @@ describe('saving a preset', () => {
 
   test('opening then cancelling another slot before the save answers still highlights the saved slot', async () => {
     const ui = await boot();
-    await tapSlot(ui, 1);
+    await tapEmptySlot(ui, 1);
     await typeAndSave(ui, 'One');
-    await tapSlot(ui, 2);
+    await tapEmptySlot(ui, 2);
     ui.el('precancel').click();
     await ui.respond(ui.last('/savepreset'), { ok: true });
     await ui.respond(ui.last('/getpresets'), slotsWith({ 1: 'One' }));

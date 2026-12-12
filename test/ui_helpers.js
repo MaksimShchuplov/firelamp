@@ -61,9 +61,22 @@ async function startedOTA(ui) {
 }
 
 
+/**
+ * Tap a slot that shows '+'. The page refetches the list before it trusts that '+'
+ * (another phone may have filled the slot); this answers that refetch with `list`
+ * (default: all empty), so the name box opens only if `list` has the slot empty.
+ */
+async function tapEmptySlot(ui, slot, list) {
+  const before = ui.callsTo('/getpresets').length;
+  ui.el('pr' + slot).dispatch('click');
+  await ui.flush();
+  assert.equal(ui.callsTo('/getpresets').length, before + 1, 'a tap on "+" refetches the slot list');
+  await ui.respond(ui.last('/getpresets'), list || EMPTY_SLOTS);
+}
+
 const FILLED = EMPTY_SLOTS.map((s, i) => (i === 0 ? { slot: 0, name: 'Cozy', b: 40, c: 50, co: 46, sp: 26, bl: 50, th: 0 } : s));
 
 module.exports = {
-  loadUI, EMPTY_SLOTS, FILLED, boot, val, offline, moveSlider, stallPoll,
+  loadUI, EMPTY_SLOTS, FILLED, boot, val, offline, moveSlider, stallPoll, tapEmptySlot,
   sheetButton, checkAndInstall, rebootProbe, startedOTA,
 };

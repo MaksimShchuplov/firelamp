@@ -390,16 +390,31 @@ void test_effective_blend_lifts_only_blend_zero_and_only_during_warm_up() {
             TEST_ASSERT_EQUAL_UINT8(ui, effectiveBlend((uint8_t)ui, (uint16_t)f));
 }
 
+void test_fire_blend_step_is_effective_blend_then_a_saturating_count() {
+    // Exhaustive: the blend is read before the count advances, and the count
+    // stops at FIRE_WARMUP_FRAMES so it can never wrap back into a warm-up.
+    uint32_t mismatches = 0;
+    for (int ui = 0; ui < 256; ui++)
+        for (uint32_t f = 0; f <= 0xFFFF; f++) {
+            uint16_t frames = (uint16_t)f;
+            const uint8_t  blend = fireBlendStep((uint8_t)ui, frames);
+            const uint16_t next  = (f < FIRE_WARMUP_FRAMES) ? (uint16_t)(f + 1) : (uint16_t)f;
+            if (blend != effectiveBlend((uint8_t)ui, (uint16_t)f) || frames != next) mismatches++;
+        }
+    TEST_ASSERT_EQUAL_UINT32(0, mismatches);
+}
+
 void test_blend_zero_replaces_the_overlay_frame_then_freezes_the_flames() {
-    // A pixel left holding the boot bar; the flames want something else. The
-    // frame counter runs as in fireEffect(): reset by the overlay, then counts.
+    // A pixel left holding the boot bar; the flames want something else.
+    // fireEffect() zeroes its counter on every overlay frame, then takes one
+    // fireBlendStep() per fire frame.
     const Rgb8 bar  = heatRamp(1, BOOT_BAR_T192);
     const Rgb8 fire = {180, 20, 0};
     Rgb8 px = bar;
     uint16_t frames = 0;
     for (int i = 0; i < FIRE_WARMUP_FRAMES; i++) {
-        const uint8_t b = effectiveBlend(0, frames);
-        if (frames < FIRE_WARMUP_FRAMES) frames++;
+        const uint8_t b = fireBlendStep(0, frames);
+        TEST_ASSERT_EQUAL_UINT8(BLEND_DEFAULT, b);
         px = {nblendChannel(px.r, fire.r, b), nblendChannel(px.g, fire.g, b), nblendChannel(px.b, fire.b, b)};
     }
     // Integer nblend stalls once a step rounds to nothing: within 256/amount.
@@ -409,12 +424,15 @@ void test_blend_zero_replaces_the_overlay_frame_then_freezes_the_flames() {
     TEST_ASSERT_UINT8_WITHIN(stall, fire.b, px.b);
     const Rgb8 frozen = px;
     for (int i = 0; i < 100; i++) {
-        const uint8_t b = effectiveBlend(0, frames);
+        const uint8_t b = fireBlendStep(0, frames);
+        TEST_ASSERT_EQUAL_UINT8(0, b);
         px = {nblendChannel(px.r, 0, b), nblendChannel(px.g, 0, b), nblendChannel(px.b, 0, b)};
     }
     TEST_ASSERT_EQUAL_UINT8(frozen.r, px.r);
     TEST_ASSERT_EQUAL_UINT8(frozen.g, px.g);
     TEST_ASSERT_EQUAL_UINT8(frozen.b, px.b);
+    frames = 0;
+    TEST_ASSERT_EQUAL_UINT8(BLEND_DEFAULT, fireBlendStep(0, frames));
 }
 
 // =============================================================================
@@ -989,6 +1007,7 @@ int main() {
     RUN_TEST(test_overlay_bars_are_lit_in_every_theme);
     RUN_TEST(test_overlay_bars_look_unchanged_at_default_contrast);
     RUN_TEST(test_effective_blend_lifts_only_blend_zero_and_only_during_warm_up);
+    RUN_TEST(test_fire_blend_step_is_effective_blend_then_a_saturating_count);
     RUN_TEST(test_blend_zero_replaces_the_overlay_frame_then_freezes_the_flames);
 
     RUN_TEST(test_mqtt_bright_only_mid);

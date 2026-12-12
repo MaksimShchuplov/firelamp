@@ -33,23 +33,27 @@ function clearActivePreset() {
   activePreset = -1;
   renderPresets();
 }
-// Bounded so a hung request cannot hold off retryPresets() for good.
+// Bounded so a hung request cannot hold off retryPresets() for good. Resolves true
+// only when a fresh list was applied.
 function loadPresets() {
   presetsInFlight++;
   const ctrl = new AbortController();
   const timeout = setTimeout(() => ctrl.abort(), PRESETS_TIMEOUT_MS);
-  fetch('/getpresets', {signal: ctrl.signal}).then(r => r.json()).then(data => {
+  return fetch('/getpresets', {signal: ctrl.signal}).then(r => {
+    if (!r.ok) throw new Error(`http_${r.status}`);
+    return r.json();
+  }).then(data => {
     presetsLoaded = true;
     presets = data;
     renderPresets();
-  }).catch(() => {}).finally(() => {
+    return true;
+  }).catch(() => false).finally(() => {
     clearTimeout(timeout);
     presetsInFlight--;
   });
 }
-// Until the list has loaded once every slot shows '+', so a tap on a slot the lamp
-// has filled would open Save and overwrite it. poll() calls this after every answered
-// /state, and editPreset() refetches instead of opening the name box.
+// Until the list has loaded once every slot shows '+'. poll() calls this after every
+// answered /state, so the page does not stay on that placeholder list.
 function retryPresets() {
   if (!presetsLoaded && !presetsInFlight) loadPresets();
 }
@@ -60,10 +64,6 @@ function deletePreset(slot) {
   }).catch(() => {});
 }
 function editPreset(slot) {
-  if (!presetsLoaded) {
-    retryPresets();
-    return;
-  }
   editingSlot = slot;
   editSeq++;
   const input = $('prename');
@@ -108,6 +108,14 @@ function savePreset() {
     loadPresets();
   });
 }
+// A '+' may be stale: the list may never have loaded, or another phone may have
+// saved into the slot since, and the lamp's /savepreset overwrites without asking.
+// So the name box opens only on a fresh list that still shows the slot empty; a
+// filled answer just shows the new list.
+async function editEmptySlot(slot) {
+  if (!await loadPresets() || presets[slot]?.name) return;
+  editPreset(slot);
+}
 function cancelEdit() {
   editingSlot = -1;
   $('prein').classList.remove('show');
@@ -129,7 +137,7 @@ function bindPresetButton(slot) {
       btn.classList.add('shk');
       setTimeout(() => btn.classList.remove('shk'), 250);
       if (!presets[slot]?.name) {
-        editPreset(slot);
+        editEmptySlot(slot);
         return;
       }
       showSheet(presets[slot].name, tr('Choose an action:', 'Выберите действие:'), [
@@ -146,7 +154,7 @@ function bindPresetButton(slot) {
   }
   async function loadOrEdit() {
     if (!presets[slot]?.name) {
-      editPreset(slot);
+      editEmptySlot(slot);
       return;
     }
     try {

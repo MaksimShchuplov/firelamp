@@ -85,6 +85,17 @@ inline uint8_t effectiveBlend(uint8_t ui, uint16_t framesSinceOverlay) {
     return (ui == 0 && framesSinceOverlay < FIRE_WARMUP_FRAMES) ? BLEND_DEFAULT : ui;
 }
 
+// fireEffect()'s per-frame step, kept here so the native tests run the exact
+// bookkeeping the lamp does. The blend is taken before the count advances, so
+// the frame right after an overlay counts as frame 0 and the warm-up lasts
+// exactly FIRE_WARMUP_FRAMES frames. Saturates so the uint16 never wraps back
+// into a warm-up after ~27 min of fire.
+inline uint8_t fireBlendStep(uint8_t ui, uint16_t &framesSinceOverlay) {
+    const uint8_t blend = effectiveBlend(ui, framesSinceOverlay);
+    if (framesSinceOverlay < FIRE_WARMUP_FRAMES) framesSinceOverlay++;
+    return blend;
+}
+
 // Upward convection: a cell takes ~3/5 of the cell below it and ~2/5 of the one
 // under that, in Q8 fixed point (154/256 + 102/256 = 1 exactly, so a uniform
 // field stays uniform and the sum cannot overflow 16 bits).
