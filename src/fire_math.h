@@ -20,6 +20,12 @@ inline float paletteNorm(float power, int i) {
     return (i == 0) ? 0.0f : powf((float)i / 255.0f, power);
 }
 
+// Palette entry i → heatRamp input (0..191) for one contrast's power.
+inline uint8_t paletteT192(float power, int i) {
+    const uint16_t m = (uint16_t)(paletteNorm(power, i) * 255.0f);
+    return (uint8_t)((m * 191) / 255);
+}
+
 // Both branch boundaries use `>` DELIBERATELY. Do not "normalise" them to bit
 // tests, and do not make them match FastLED's HeatColor, which this palette is
 // derived from. This has been changed and reverted once already.
@@ -68,6 +74,15 @@ inline Rgb8 heatRamp(uint8_t theme, uint8_t t192) {
             if (t192 > 0x40) return {255, ramp, 0};
             return {ramp, 0, 0};
     }
+}
+
+// The fire's nblend amount. Blend 0 means "freeze the flames", but nblend(…, 0)
+// writes nothing, so a frame the fire did not draw (boot bar, OTA bar, another
+// effect) would be what freezes. framesSinceOverlay counts fire frames since
+// leds[] last held such a frame. Only Blend 0 is lifted, so every other setting
+// renders exactly as it always has.
+inline uint8_t effectiveBlend(uint8_t ui, uint16_t framesSinceOverlay) {
+    return (ui == 0 && framesSinceOverlay < FIRE_WARMUP_FRAMES) ? BLEND_DEFAULT : ui;
 }
 
 // Upward convection: a cell takes ~3/5 of the cell below it and ~2/5 of the one

@@ -14,13 +14,14 @@
 // Parses a bounded integer query arg. Returns false on failure; caller sends the error response.
 [[nodiscard]] bool parseIntArg(const char *name, int lo, int hi, int &out);
 
-// Formats current lamp state into buf as JSON {b,c,co,sp,w,bl,th,upd}.
+// Formats current lamp state into buf as JSON {b,c,co,sp,w,bl,th,fx,upd}.
 void formatState(char *buf, size_t len);
 
 // Sends current lamp state as JSON {b,c,co,sp,w,bl,th,fx,upd}.
 void sendVal();
 
-// Writes every UI param (b,c,co,sp,bl,th,fx) to NVS via the global prefs handle. Returns true on success.
+// Writes every UI param (b,c,co,sp,bl,th,fx) plus bright_on (the MQTT ON restore point)
+// to NVS via the global prefs handle. Returns true on success.
 [[nodiscard]] bool flushPrefs();
 
 // =============================================================================

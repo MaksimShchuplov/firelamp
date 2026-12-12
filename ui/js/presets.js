@@ -1,7 +1,10 @@
 const PRESET_COUNT = 8;
 const PRESET_NAME_MAX = 15;
 const PRESET_KEYS = ['b', 'c', 'co', 'sp', 'bl', 'th', 'fx'];
+const PRESETS_TIMEOUT_MS = 8000;
 let presets = Array.from({length: PRESET_COUNT}, () => ({}));
+let presetsLoaded = false;
+let presetsInFlight = 0;
 let activePreset = -1;
 let editingSlot = -1;
 let editSeq = 0;
@@ -30,11 +33,25 @@ function clearActivePreset() {
   activePreset = -1;
   renderPresets();
 }
+// Bounded so a hung request cannot hold off retryPresets() for good.
 function loadPresets() {
-  fetch('/getpresets').then(r => r.json()).then(data => {
+  presetsInFlight++;
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => ctrl.abort(), PRESETS_TIMEOUT_MS);
+  fetch('/getpresets', {signal: ctrl.signal}).then(r => r.json()).then(data => {
+    presetsLoaded = true;
     presets = data;
     renderPresets();
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => {
+    clearTimeout(timeout);
+    presetsInFlight--;
+  });
+}
+// Until the list has loaded once every slot shows '+', so a tap on a slot the lamp
+// has filled would open Save and overwrite it. poll() calls this after every answered
+// /state, and editPreset() refetches instead of opening the name box.
+function retryPresets() {
+  if (!presetsLoaded && !presetsInFlight) loadPresets();
 }
 function deletePreset(slot) {
   csrfFetch(`/deletepreset?slot=${slot}`).then(() => {
@@ -43,6 +60,10 @@ function deletePreset(slot) {
   }).catch(() => {});
 }
 function editPreset(slot) {
+  if (!presetsLoaded) {
+    retryPresets();
+    return;
+  }
   editingSlot = slot;
   editSeq++;
   const input = $('prename');

@@ -348,3 +348,129 @@ def test_mqtt_backoff_is_reset_by_initmqtt():
     init = mqtt[mqtt.index("void initMqtt()"):]
     assert "backoff = MQTT_RECONNECT_MIN_MS;" in init[:400]
     assert "static unsigned long backoff" not in mqtt[mqtt.index("void serviceMqtt()"):]
+
+
+def _fn_body(src, signature):
+    start = src.index(signature)
+    end = src.index("\n}\n", start)
+    return src[start:end]
+
+
+def test_ota_download_keeps_its_own_idle_deadline():
+    # http.setTimeout() only reaches WiFiClientSecure's private timeout; Stream's
+    # stays at 1 s, so a readBytes() that waits for data ended the download at the
+    # first 1 s stall. The loop must wait for available() data under its own deadline.
+    upd = _fn_body(_src("ota.cpp"), "static void handleUpdate()")
+    loop = upd[upd.index("getStreamPtr()"):]
+    assert "available()" in loop
+    assert re.search(r"millis\(\)\s*-\s*\w+\s*>=\s*OTA_DOWNLOAD_TIMEOUT_MS", loop)
+    assert "connected()" in loop, "a closed stream must end the wait at once"
+
+
+def test_ota_asset_refusal_falls_back_to_the_direct_urls():
+    ota = _src("ota.cpp")
+    info = _fn_body(ota, "static bool fetchVersionInfo(")
+    after_lookup = info[info.index("fetchVersionJson(verUrl"):]
+    assert "VERSION_URL" in after_lookup and "FIRMWARE_URL" in after_lookup, \
+        "a refused version.json asset GET must switch to the direct pair"
+    upd = _fn_body(ota, "static void handleUpdate()")
+    retry = upd[upd.index("openAsset(http, dlClient, fwUrl"):upd.index("getStreamPtr()")]
+    # md5 re-read from the same place the binary now comes from
+    assert "fetchVersionJson(VERSION_URL" in retry and "FIRMWARE_URL" in retry
+    assert "dlClient.stop()" in retry, "the refused api.github.com keep-alive socket must not be reused"
+
+
+def test_flash_upload_shortens_keepalive_before_the_header_check():
+    flash = _src("flash.cpp")
+    start = flash[flash.index("UPLOAD_FILE_START"):flash.index("UPLOAD_FILE_WRITE")]
+    assert start.index("shortenUploadKeepalive();") < start.index("X-Requested-With")
+    for opt, const in (("TCP_KEEPIDLE", "FLASH_KEEPALIVE_IDLE_S"),
+                       ("TCP_KEEPINTVL", "FLASH_KEEPALIVE_INTVL_S"),
+                       ("TCP_KEEPCNT", "FLASH_KEEPALIVE_COUNT")):
+        assert opt in flash and const in flash
+        _define(const)
+    assert "SO_KEEPALIVE" in flash
+
+
+def test_boot_does_not_claim_a_bootloader_rollback_it_does_not_have():
+    # initArduino() marks a new image valid before setup() unless the sketch
+    # overrides verifyRollbackLater(); only then could markBootSuccess() cancel one.
+    boot = _src("boot.cpp")
+    overridden = any("verifyRollbackLater" in p.read_text(encoding="utf-8")
+                     for p in (_ROOT / "src").glob("*.cpp"))
+    if not overridden:
+        assert not re.search(r"rollback cancelled|cancels any pending OTA", boot, re.I)
+
+
+def test_mqtt_brightness_is_clamped_as_float():
+    mqtt = _src("mqtt.cpp")
+    assert 'mqttClampBright(doc["b"].as<float>())' in mqtt
+    assert '(int)doc["b"]' not in mqtt
+
+
+def test_format_state_comment_lists_the_keys_it_sends():
+    hdr = _src("net_helpers.h")
+    documented = re.search(r"Formats current lamp state into buf as JSON \{([^}]*)\}", hdr).group(1).split(",")
+    fmt = _fn_body(_src("handlers.cpp"), "void formatState(")
+    assert documented == re.findall(r'\\"(\w+)\\":', fmt)
+    flush = _fn_body(_src("handlers.cpp"), "bool flushPrefs(")
+    if '"bright_on"' in flush:
+        assert "bright_on" in hdr[hdr.index("bool flushPrefs") - 300:hdr.index("bool flushPrefs")]
+
+
+def test_update_check_and_info_report_build_numbers():
+    # ota.js tells a same-SHA rebuild from the old image by build_n.
+    chk = _fn_body(_src("ota.cpp"), "static void handleCheckUpdate()")
+    assert '\\"current_build_n\\":" + String((uint32_t)BUILD_N)' in chk
+    assert '\\"latest_build_n\\":" + String(buildN)' in chk
+    info = _fn_body(_src("handlers.cpp"), "static void handleInfo()")
+    assert '\\"build_n\\":%lu' in info and "(unsigned long)BUILD_N" in info
+
+
+# ===========================================================================
+# WiFi provisioning: with credentials saved, a failed boot join must not open
+# the open "FireLamp-Setup" AP (its /u takes firmware from anyone in radio
+# range). The portal stays the first-setup path, and comes back only as a
+# time-gated, non-blocking fallback while there is no link.
+# ===========================================================================
+
+def test_boot_portal_is_skipped_only_when_credentials_are_saved():
+    net = _src("network.cpp")
+    start = _fn_body(net, "void startNetwork()")
+    assert net.count("setEnableConfigPortal(") == 1, \
+        "network.cpp: setEnableConfigPortal() must be set in one place only"
+    m = re.search(r"const bool (\w+) = WiFi\.mode\(WIFI_STA\) && wm\.getWiFiIsSaved\(\);", start)
+    assert m, "startNetwork(): the saved check must bring the WiFi driver up first " \
+              "(getWiFiIsSaved() reads garbage before esp_wifi_init)"
+    guard = "if (%s) wm.setEnableConfigPortal(false);" % m.group(1)
+    assert guard in start, "startNetwork(): the boot portal may be disabled only when credentials are saved"
+    assert start.index(m.group(0)) < start.index(guard) < start.index("wm.autoConnect("), \
+        "startNetwork(): the portal must be disabled before autoConnect()"
+
+
+def test_fallback_portal_is_time_gated_and_non_blocking():
+    net = _src("network.cpp")
+    assert net.count("startConfigPortal(") == 1, "network.cpp: one fallback portal call site"
+    opener = _fn_body(net, "static void openFallbackPortal()")
+    assert "startConfigPortal(" in opener
+    assert opener.index("server.stop();") < opener.index("startConfigPortal("), \
+        "openFallbackPortal(): our server must free port 80 before the portal binds it"
+    assert opener.index("wm.setConfigPortalBlocking(false);") < opener.index("startConfigPortal("), \
+        "openFallbackPortal(): a blocking portal would stall loop() for the whole timeout"
+    closer = _fn_body(net, "static void serviceFallbackPortal()")
+    assert "wm.process();" in closer and "server.begin();" in closer
+    assert "lastLinkAt = millis();" in closer, "the next fallback must wait a full period again"
+
+    service = _fn_body(net, "void serviceNetwork()")
+    branches = re.search(
+        r"if \(fallbackPortalOpen\) \{\s*serviceFallbackPortal\(\);\s*\}"
+        r" else if \(WiFi\.status\(\) == WL_CONNECTED\) \{\s*lastLinkAt = millis\(\);"
+        r".*?\} else if \(millis\(\) - lastLinkAt > WIFI_PORTAL_FALLBACK_MS\) \{\s*openFallbackPortal\(\);"
+        r"\s*\} else if \(millis\(\) - wifiRetryAt > WIFI_RETRY_MS\)",
+        service, re.S)
+    assert branches, "serviceNetwork(): the fallback must open only after WIFI_PORTAL_FALLBACK_MS " \
+                     "without a link, and the reconnect loop must not run while the portal is open"
+    assert net.count("openFallbackPortal()") == 2, "openFallbackPortal(): definition + the one gated call"
+    fallback = _define("WIFI_PORTAL_FALLBACK_MS")
+    assert fallback >= 5 * 60 * 1000, "a short router outage must not open the AP"
+    assert fallback > 4 * _define("WIFI_RETRY_MS")

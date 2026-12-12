@@ -7,7 +7,7 @@
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { boot, val, loadUI, EMPTY_SLOTS } = require('../ui_helpers.js');
+const { boot, val, moveSlider, loadUI, EMPTY_SLOTS } = require('../ui_helpers.js');
 
 const attr = (ui, id, k) => ui.el(id).getAttribute(k);
 
@@ -35,18 +35,31 @@ describe('storage that throws (globals.js, lang.js)', () => {
 
 // ===========================================================================
 describe('focus guard (state.js)', () => {
+  // The guard lasts FOCUS_HOLD_MS after the last input: a slider focused long ago
+  // follows the lamp again (see 'focused sliders' in state.test.js).
   test('the periodic poll does not rewrite a slider that has focus', async () => {
     const ui = await boot();
     ui.el('sb').focus();
+    await moveSlider(ui, 'sb', 90);
     await ui.advance(5000);
     await ui.respond(ui.last('/state'), ui.state({ b: 7 }));
-    assert.equal(val(ui, 'sb'), '100');
+    assert.equal(val(ui, 'sb'), '90');
   });
 
   test('a direct response (/reset) applies even though a slider still has focus', async () => {
     const ui = await boot();
     ui.scope.applyBright(30);                                     // the slider shows 30; the lamp will answer 100
     ui.el('sb').focus();
+    ui.el('rst').click();
+    await ui.respond(ui.last('/reset'), ui.state());
+    assert.equal(val(ui, 'sb'), '100');
+  });
+
+  test('a direct response right after a move of the focused slider still applies to it', async () => {
+    const ui = await boot();
+    ui.el('sb').focus();
+    await moveSlider(ui, 'sb', 30);
+    await ui.advance(200);
     ui.el('rst').click();
     await ui.respond(ui.last('/reset'), ui.state());
     assert.equal(val(ui, 'sb'), '100');

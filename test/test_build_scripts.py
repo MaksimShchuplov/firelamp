@@ -66,11 +66,28 @@ class TestLinkAssets:
         v = _bp["asset_version"]
         assert v("a{}") == v("a{}") and v("a{}") != v("b{}")
 
-    def test_gzip_is_deterministic_and_round_trips(self):
+    def test_gzip_is_deterministic_and_round_trips(self, monkeypatch):
         import gzip
+        import time
         g = _bp["gzip_bytes"]
-        assert g("var x=1;") == g("var x=1;")
+        # Two calls in the same second match even without mtime=0 (the header
+        # stores whole seconds), so the clock is moved between them, and the
+        # MTIME field (bytes 4..7) is checked directly.
+        monkeypatch.setattr(time, "time", lambda: 1_700_000_000.0)
+        first = g("var x=1;")
+        monkeypatch.setattr(time, "time", lambda: 1_800_000_000.0)
+        assert g("var x=1;") == first
+        assert first[4:8] == b"\x00\x00\x00\x00"
         assert gzip.decompress(g("var x='\u0451';")).decode("utf-8") == "var x='\u0451';"
+
+    def test_js_files_cannot_be_swallowed_by_the_previous_one(self):
+        # The newline join does not stop ASI from continuing the previous file's
+        # last statement into a first line that starts with ( [ or `.
+        ui = _HERE.parent / "ui"
+        for name in _bp["JS_FILES"][1:]:
+            lines = (ui / name).read_text(encoding="utf-8").splitlines()
+            first = next(l.strip() for l in lines if l.strip() and not l.strip().startswith("//"))
+            assert first[0] not in "([`", "%s starts with %r" % (name, first[0])
 
 
 # ===========================================================================

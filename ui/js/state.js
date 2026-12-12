@@ -5,6 +5,11 @@ const THEME_COLORS = [
   [160, 20, 240, 80, 8, 140, '#180220', '#4a0870', '#8a20c0', '#c040e0', '#e8b0ff', '#d080ff', '#9020d0', '#3a0860'],
   [20, 100, 230, 8, 50, 170, '#020810', '#083060', '#1060b0', '#20a0e0', '#b0e0ff', '#80c8ff', '#1080d0', '#043060'],
 ];
+// How long a focused slider stays shielded from polls after its last input: two poll
+// intervals, so a slider held still outlasts at least one poll whatever its phase.
+// Bounded because Chrome and Firefox keep a range input focused after release, and an
+// unbounded guard hid changes made elsewhere (MQTT, another phone) until a click elsewhere.
+const FOCUS_HOLD_MS = 10000;
 const THEME_VARS = [
   '--ar', '--ag', '--ab', '--ar2', '--ag2', '--ab2',
   '--tc1', '--tc2', '--tc3', '--tc4', '--tc5', '--th2', '--th3', '--th4',
@@ -42,7 +47,8 @@ function applyTheme(n) {
 function applyState(s, fromPoll) {
   pollFails = 0;
   hideOffline();
-  const focused = fromPoll ? document.activeElement : null;
+  const holding = fromPoll && Date.now() - lastSliderInput < FOCUS_HOLD_MS;
+  const focused = holding ? document.activeElement : null;
   if (s.b !== undefined && focused !== $('sb')) applyBright(s.b);
   if (s.c !== undefined && focused !== $('sc')) applyContrast(s.c);
   if (s.co !== undefined && focused !== $('sco')) applyCooling(s.co);

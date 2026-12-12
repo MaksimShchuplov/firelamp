@@ -98,37 +98,11 @@ a seconds-wide window. The complete fix is to download from the immutable
 emitting the tag in `version.json` and building the firmware URL from it — a
 change to the OTA URL contract.
 
-### Extend `fire_math.h` to convection and cooling
-**Trigger: someone is editing those formulas anyway.**
+### Name the convection weights
+**Trigger: someone is editing `convectHeat()` anyway.**
 
-The palette and brightness math moved into `fire_math.h`, so the tests now
-exercise shipped code. Convection and cooling are still mirrored in
-`test_main.cpp`, and `154`/`102` remain inline numbers — a `CODING.md`
-violation. Left alone deliberately: the formulas are correct as shipped, the
-`y == 1` edge clamp carries a do-not-touch note, and bundling this into a
-commit that touches fire behaviour would muddy a bisect.
-
-### Skip the boot portal when credentials are saved
-**Trigger: step A (fire runs during the portal) has been seen working on hardware.**
-
-With saved credentials and the router not yet up, `wm.autoConnect()` fails its
-join and opens the config portal for the full `WIFI_PORTAL_TIMEOUT_S`, during
-which the web UI is unreachable and an open AP is advertised. Step B:
-`if (wm.getWiFiIsSaved()) wm.setEnableConfigPortal(false);` before
-`autoConnect` (returns after ≈22 s; `serviceNetwork()`'s reconnect loop and the
-`startNetServices()` latch already handle the late join), plus a fallback in
-`serviceNetwork()` that opens the portal after ~10 min without a link so stale
-credentials still have a recovery route. Must verify on hardware that
-WiFiManager frees port 80 after `stopConfigPortal()` and that STA re-associates
-after the portal timeout.
-
-### Gzip the UI blob
-**Trigger: page open feels slow on 2.4 GHz with several clients.**
-
-`/` serves ~48 KB uncompressed and uncached on every open; gzipped it is
-~14 KB. Not a defect. Needs the inline init `<script>` replaced by an
-immediate `/state` fetch (the blob becomes static) and an ETag, so it is a
-page-load contract change.
+`154`/`102` in `fire_math.h` are still inline numbers (explained in place).
+Naming them is safe but belongs in a commit that already touches convection.
 
 ### Host-side tests for the C++ glue
 **Trigger: the next regression in `params.cpp` or `presets.cpp`.**
@@ -160,11 +134,40 @@ should then reject every certificate as not-yet-valid — yet OTA demonstrably w
 or something else sets the clock; find out which before relying on it, and
 consider an explicit NTP sync before the first TLS use.
 
+### WiFi fallback portal — hardware checks
+The boot portal is now skipped when credentials are saved, and a non-blocking
+portal reopens after `WIFI_PORTAL_FALLBACK_MS` without a link (see
+`ARCHITECTURE.md`, *WiFi & provisioning*). Read from the pinned sources
+(WiFiManager 2.0.17, arduino-esp32 2.0.17), not yet seen on the lamp:
+
+- **Port 80 after the portal.** `shutdownConfigPortal()` stops and destroys
+  WiFiManager's `WebServer`, which closes its listening socket, and our
+  `server.begin()` sets `SO_REUSEADDR`, so the UI should answer again at once.
+  The reverse direction is handled in code: lwIP refuses a second listener on
+  the same port, so our server is stopped before the portal starts.
+- **STA after the portal timeout.** The portal turns STA off; on close
+  WiFiManager restores STA mode (`_usermode`, set by `autoConnect()`) and
+  calls `WiFi.reconnect()` if the status is idle, and our reconnect loop
+  retries on the next pass because it was paused meanwhile.
+
+To check on hardware: with the router off, boot shows no `FireLamp-Setup` AP
+and the boot bar ends after ≈22 s; switching the router on joins within
+`WIFI_RETRY_MS` and brings up `firelamp.local`; with the router off for 10 min
+the portal appears, and after its 2 min timeout the UI answers again as soon
+as the router is back.
+
 ### LAN threat model
 No endpoint is authenticated: anyone on the LAN can reach `/resetwifi`,
 `/setmqtt`, `/update` and `/flash`. The CSRF header stops
 cross-origin browser attacks only. This is the accepted design for a home lamp
 on a trusted network; recorded so it is a decision, not an oversight.
+
+The WiFiManager portal is open (no AP password) and its `/u` accepts firmware
+without authentication, so it reaches past the LAN to anyone in radio range.
+It no longer opens on a failed boot join when credentials are saved; it still
+opens for first setup and, as the recovery route for stale credentials, after
+10 min without a link (2 min in every 12 during a long router outage). An AP
+password would close that too, at the cost of printing it on the lamp.
 
 ### PSU headroom
 The OTA progress bar used to hold all 800 LEDs near white-hot across the

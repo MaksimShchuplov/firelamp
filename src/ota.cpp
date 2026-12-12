@@ -14,7 +14,7 @@
 // therefore failed every check. The API answers in ~0.3 s, and an asset's API
 // URL fetched with Accept: application/octet-stream redirects straight to the
 // asset host. So both files are located through the API; the direct URLs stay
-// only as a fallback for when the API refuses.
+// only as a fallback for when the API refuses, the lookup or an asset GET.
 static bool resolveReleaseAssets(String &verUrl, String &fwUrl) {
     String body;
     {
@@ -66,6 +66,31 @@ static int openAsset(HTTPClient &http, WiFiClientSecure &client, const String &u
     return http.GET();
 }
 
+static bool fetchVersionJson(const String &url, String &ver, String &md5, uint32_t &buildN) {
+    String body;
+    {
+        WiFiClientSecure client;
+        HTTPClient http;
+        int code = openAsset(http, client, url, HTTP_TIMEOUT_MS);
+        if (code != 200) {
+            LOG_WARN("version fetch returned HTTP %d", code);
+            http.end(); return false;
+        }
+        body = http.getString();
+        http.end();
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, body) != DeserializationError::Ok) {
+        LOG_WARN("version.json parse failed");
+        return false;
+    }
+    ver    = doc["version"] | "";
+    md5    = doc["md5"] | "";
+    buildN = (uint32_t)(doc["build_n"] | 0u);
+    if (ver.length() == 0) { LOG_WARN("version.json: missing version field"); return false; }
+    return true;
+}
+
 // Fetches version.json from GitHub. Caches result for VERSION_CACHE_MS. Returns false on error.
 // outFwUrl receives the firmware.bin URL resolved in the same lookup, so the md5
 // and the binary come from one snapshot of the release.
@@ -100,32 +125,18 @@ static bool fetchVersionInfo(String &ver, String &md5, uint32_t &buildN, bool *o
     }
 
     String verUrl, fwUrl;
-    if (!resolveReleaseAssets(verUrl, fwUrl)) {
+    const bool viaApi = resolveReleaseAssets(verUrl, fwUrl);
+    if (!viaApi) {
         verUrl = VERSION_URL; fwUrl = FIRMWARE_URL;
     }
-    String body;
-    {
-        WiFiClientSecure client;
-        HTTPClient http;
-        int code = openAsset(http, client, verUrl, HTTP_TIMEOUT_MS);
-        if (code != 200) {
-            LOG_WARN("version fetch returned HTTP %d", code);
-            http.end(); return false;
-        }
-        body = http.getString();
-        http.end();
+    if (!fetchVersionJson(verUrl, ver, md5, buildN)) {
+        if (!viaApi) return false;
+        // The asset URLs are api.github.com too, so the lookup can take the last
+        // request of the hour and leave this GET refused. The direct pair is
+        // switched in together: md5 and binary then come from the same path.
+        fwUrl = FIRMWARE_URL;
+        if (!fetchVersionJson(VERSION_URL, ver, md5, buildN)) return false;
     }
-    {
-        JsonDocument doc;
-        if (deserializeJson(doc, body) != DeserializationError::Ok) {
-            LOG_WARN("version.json parse failed");
-            return false;
-        }
-        ver    = doc["version"] | "";
-        md5    = doc["md5"] | "";
-        buildN = (uint32_t)(doc["build_n"] | 0u);
-    }
-    if (ver.length() == 0) { LOG_WARN("version.json: missing version field"); return false; }
     s_ver = ver; s_md5 = md5; s_buildN = buildN; s_fwUrl = fwUrl; s_at = millis();
     if (outFwUrl) *outFwUrl = fwUrl;
     return true;
@@ -140,9 +151,13 @@ static void handleCheckUpdate() {
         server.send(503, "application/json", busy ? "{\"error\":\"busy\"}" : "{\"error\":\"fetch_failed\"}"); return;
     }
     bool avail = isNewerBuild(buildN, ver);
+    // The build numbers let the UI recognise a rebuild of the same commit
+    // (same SHA, higher build_n) as installed after the reboot.
     server.send(200, "application/json",
         "{\"current\":\"" FIRMWARE_VERSION "\",\"latest\":\"" + jsonEscape(ver) +
         "\",\"update_available\":" + (avail ? "true" : "false") +
+        ",\"current_build_n\":" + String((uint32_t)BUILD_N) +
+        ",\"latest_build_n\":" + String(buildN) +
         ",\"date\":\"" __DATE__ " " __TIME__ "\"}");
 }
 
@@ -173,6 +188,16 @@ static void handleUpdate() {
     HTTPClient http;
     LOG_INFO("OTA → %s  md5: %s", ver.c_str(), md5.c_str());
     int code = openAsset(http, dlClient, fwUrl, OTA_DOWNLOAD_TIMEOUT_MS);
+    if (code != 200 && fwUrl != FIRMWARE_URL) {
+        // An API asset URL refused (rate limit) after the lookup succeeded. The
+        // md5 is re-read from the direct version.json so it describes the same
+        // release snapshot as the direct firmware.bin, not the API's.
+        LOG_WARN("OTA firmware asset: HTTP %d — retrying via the direct URLs", code);
+        http.end();
+        dlClient.stop();   // end() keeps a keep-alive socket open, and it is api.github.com's
+        if (fetchVersionJson(VERSION_URL, ver, md5, buildN) && isValidMd5(md5))
+            code = openAsset(http, dlClient, FIRMWARE_URL, OTA_DOWNLOAD_TIMEOUT_MS);
+    }
     if (code != 200) {
         LOG_ERROR("OTA firmware fetch: HTTP %d", code);
         http.end();
@@ -200,18 +225,32 @@ static void handleUpdate() {
 
     // Stream in 512-byte chunks so the LEDTask on Core 0 gets a tick between
     // flash writes and otaProgress stays fresh for the progress bar.
+    // The idle deadline is kept here, not left to readBytes(): Stream's own
+    // timeout stays at its 1 s default, because http.setTimeout() only reaches
+    // WiFiClientSecure's private copy, so any 1 s gap in the CDN stream ended
+    // the download. readBytes() is only asked for what is already decrypted.
     WiFiClient *stream = http.getStreamPtr();
     size_t written = 0;
     uint8_t buf[512];
+    uint32_t lastDataMs = millis();
     while (Update.remaining() > 0) {
-        size_t toRead = min(sizeof(buf), Update.remaining());
+        const int avail = stream->available();
+        if (avail <= 0) {
+            if (!stream->connected() || millis() - lastDataMs >= OTA_DOWNLOAD_TIMEOUT_MS) break;
+            vTaskDelay(pdMS_TO_TICKS(1));
+            continue;
+        }
+        size_t toRead = min(min(sizeof(buf), Update.remaining()), (size_t)avail);
         size_t n = stream->readBytes(buf, toRead);
         if (n == 0) break;
         if (Update.write(buf, n) != n) break;
         written += n;
+        lastDataMs = millis();
         otaProgress.store((uint8_t)(written * 100UL / (size_t)fwSize), std::memory_order_relaxed);
         vTaskDelay(pdMS_TO_TICKS(1));
     }
+    if (Update.remaining() > 0)
+        LOG_ERROR("OTA stream ended at %u of %d bytes", (unsigned)written, fwSize);
     http.end();
 
     // Keep isUpdating true on the success path so the LED bar stays full until the

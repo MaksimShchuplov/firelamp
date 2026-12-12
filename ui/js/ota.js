@@ -3,8 +3,22 @@ const OTA_LOCKED_IDS = [
   'rst', 'chk', 'rwifi', 'ibtn', 'len', 'lru',
 ];
 const UPDATE_FAILED = ['Update failed. Refresh the page to try again.', 'Обновление не удалось. Обновите страницу.'];
+// Bounds the wait on /checkupdate, which pauses polling: a lamp unplugged mid-check
+// would otherwise leave the page paused with no offline banner. Well above the
+// firmware's worst case (release lookup + version.json, 15 s each).
+const CHECK_TIMEOUT_MS = 60000;
 let otaActive = false;
 let otaStartVersion = '';
+let otaStartBuildN = 0;
+// An answer from a different image is success by itself, whatever wentOffline and
+// uptime say: iOS suspends a locked or backgrounded page, so it can miss the whole
+// reboot and come back minutes later. build_n tells a rebuild of the same commit
+// (same SHA) from the old image; older firmware does not send it.
+function isNewImage(data) {
+  if (!otaStartVersion || !data.version) return false;
+  if (data.version !== otaStartVersion) return true;
+  return otaStartBuildN > 0 && data.build_n > 0 && data.build_n !== otaStartBuildN;
+}
 function lockControls(locked) {
   for (const id of OTA_LOCKED_IDS) {
     const el = $(id);
@@ -65,24 +79,23 @@ function startOta() {
         const res = await csrfFetch('/info', {cache: 'no-store', signal: ctrl.signal});
         clearTimeout(timeout);
         const data = await res.json();
-        if (!wentOffline) {
-          if (n > 10) failOta(tr(...UPDATE_FAILED));
-          return;
-        }
-        // Lamp responded after going offline. Success needs BOTH a fresh boot
-        // (uptime_s < 120) and a version different from the one we started
-        // with: if the lamp was itself booted < 120 s ago, a failed flash
-        // followed by the old firmware answering would otherwise read as
-        // success. Comparing against the pre-update version (not x.latest) is
-        // immune to a release published between check and install. High
-        // uptime or the same version after going offline means the ESP-side
-        // flash failed — bail after a few confirmations instead of looping
-        // the "Rebooting…" bar forever.
-        const oldFirmware = (data.uptime_s !== undefined && data.uptime_s >= 120)
-          || (otaStartVersion && data.version === otaStartVersion);
-        if (oldFirmware) {
-          if (++backOnline >= 5) failOta(tr(...UPDATE_FAILED));
-          return;
+        if (!isNewImage(data)) {
+          if (!wentOffline) {
+            if (n > 10) failOta(tr(...UPDATE_FAILED));
+            return;
+          }
+          // Back after going offline on what looks like the old image. Only with
+          // no start version recorded can a fresh boot (uptime_s < 120) still be
+          // the new one; the same version, or high uptime, means the ESP-side flash
+          // failed, so bail after a few confirmations instead of looping the
+          // "Rebooting…" bar forever. Comparing against the pre-update version
+          // (not x.latest) is immune to a release published between check and install.
+          const oldFirmware = (data.uptime_s !== undefined && data.uptime_s >= 120)
+            || (otaStartVersion && data.version === otaStartVersion);
+          if (oldFirmware) {
+            if (++backOnline >= 5) failOta(tr(...UPDATE_FAILED));
+            return;
+          }
         }
         clearInterval(rebootTimer);
         fill.style.transition = 'width .4s';
@@ -124,8 +137,13 @@ async function checkForUpdate() {
   const btn = $('chk');
   btn.textContent = tr('Checking...', 'Проверка...');
   btn.disabled = true;
+  // The firmware fetches from GitHub inside this request and serves nothing else
+  // meanwhile (15 s or more), so polls would fail 3x and raise a false offline banner.
+  pausePoll();
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => ctrl.abort(), CHECK_TIMEOUT_MS);
   try {
-    const res = await csrfFetch('/checkupdate');
+    const res = await csrfFetch('/checkupdate', {signal: ctrl.signal});
     const x = await res.json();
     if (x.error) {
       btn.textContent = tr('Check failed', 'Ошибка проверки');
@@ -133,6 +151,7 @@ async function checkForUpdate() {
       return;
     }
     otaStartVersion = x.current;
+    otaStartBuildN = x.current_build_n | 0;
     $('vinfo').textContent = `${tr('Current: ', 'Текущая: ')}${x.current} → GitHub: ${x.latest}`;
     if (x.update_available) {
       btn.textContent = tr(...PHRASES.installUpdate);
@@ -153,6 +172,9 @@ async function checkForUpdate() {
   } catch {
     btn.textContent = tr('Network error', 'Ошибка сети');
     btn.disabled = false;
+  } finally {
+    clearTimeout(timeout);
+    if (!otaActive) resumePoll();
   }
 }
 $('rwifi').onclick = confirmWifiReset;
