@@ -4,6 +4,25 @@ ESP32-S3 firmware for an 800-LED WS2812B fire-effect lamp (20 col × 40 rows).
 Web UI served from PROGMEM over WiFi. OTA updates from GitHub Releases.
 Always commit and push directly to `main`. Do not create feature branches unless asked.
 
+## Saying "I don't know"
+
+The owner explicitly allows, and prefers, "I don't know" (in Russian: «не знаю»)
+over a confident guess. You are not required to answer what you are not sure of.
+
+- Say plainly when you don't know or are unsure: a hardware behaviour, a library
+  internal, what the lamp will actually show, a number. Do not present a guess
+  in the tone of a fact.
+- Mark how each claim is known: **checked** (you read the code or ran it),
+  **estimated** (a model or an assumption; name it), or **unknown**. Never turn
+  an estimate into a fact by rounding off its caveat.
+- Say what would settle it: the file to read, the test to run, or the
+  measurement on the lamp (`/debug`, `/log`) that only the owner can take.
+- A partial answer ("this part I checked, this part I don't know") beats a
+  complete-sounding one. Pass subagents' uncertainty through to the owner
+  instead of hardening it in the summary.
+- This is not a reason to skip work: if reading a file or running a test would
+  answer the question, do that instead of saying "I don't know".
+
 ## Build
 
 ```bash
