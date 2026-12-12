@@ -94,9 +94,19 @@ void startNetwork() {
     // handlers; blank the strip there too (see blankStripForRestart).
     wm.setPreOtaUpdateCallback(blankStripForRestart);
 
-    wm.setConnectTimeout(10);
+    wm.setConnectTimeout(WIFI_CONNECT_TIMEOUT_S);
     wm.setConfigPortalTimeout(WIFI_PORTAL_TIMEOUT_S);
-    wm.setConnectRetries(2);
+    wm.setConnectRetries(WIFI_CONNECT_RETRIES);
+
+    // With credentials saved, a failed join means the router is not up yet
+    // (power cut), not that the lamp needs setting up. Opening the portal then
+    // would advertise an open AP whose /u accepts firmware from anyone in radio
+    // range; serviceNetwork() handles the late join instead, and reopens the
+    // portal only after WIFI_PORTAL_FALLBACK_MS without a link.
+    // getWiFiIsSaved() reads the driver's STA config into an uninitialised
+    // struct, so the driver must be up first or the "SSID" is stack garbage.
+    const bool saved = WiFi.mode(WIFI_STA) && wm.getWiFiIsSaved();
+    if (saved) wm.setEnableConfigPortal(false);
 
     const bool joined = wm.autoConnect(WIFI_PORTAL_SSID);
     // The pre-OTA callback above blanks the strip for a restart that a successful
@@ -104,11 +114,9 @@ void startNetwork() {
     // file, dropped link) never restarts, and nothing else clears the flag, so
     // without this the lamp would stay dark for the rest of the boot.
     isBlanking.store(false, std::memory_order_relaxed);
-    if (joined) {
-        startNetServices();
-    } else {
-        LOG_WARN("WiFi not configured — connect to \"%s\"", WIFI_PORTAL_SSID);
-    }
+    if (joined)     startNetServices();
+    else if (saved) LOG_WARN("WiFi not up yet — retrying every %d s", WIFI_RETRY_MS / 1000);
+    else            LOG_WARN("WiFi not configured — connect to \"%s\"", WIFI_PORTAL_SSID);
 
     registerBasicHandlers();
     registerPresetHandlers();
@@ -120,6 +128,38 @@ void startNetwork() {
     static const char *hdrs[] = {"X-Requested-With"};
     server.collectHeaders(hdrs, 1);
     server.begin();
+}
+
+// Recovery route for stale credentials (router password changed), which the
+// skipped boot portal would otherwise leave without any. Non-blocking: a
+// blocking portal would stall loop() — coolMax[] refresh, NVS flush — for
+// WIFI_PORTAL_TIMEOUT_S. WiFiManager's portal runs its own WebServer on port
+// 80, so ours is closed while it is open; the stack refuses a second listener.
+static bool     fallbackPortalOpen = false;
+static uint32_t lastLinkAt = 0;
+
+static void openFallbackPortal() {
+    LOG_WARN("no WiFi for %d min — opening \"%s\"", WIFI_PORTAL_FALLBACK_MS / 60000, WIFI_PORTAL_SSID);
+    server.stop();
+    wm.setConfigPortalBlocking(false);
+    wm.startConfigPortal(WIFI_PORTAL_SSID);
+    fallbackPortalOpen = wm.getConfigPortalActive();
+    if (!fallbackPortalOpen) { server.begin(); lastLinkAt = millis(); }
+}
+
+// Closes on timeout, on Exit, or once saved credentials join (all inside
+// process()); WiFiManager then restores STA mode, and the reconnect loop below
+// resumes on the next pass because WiFi.reconnect() was not called meanwhile.
+static void serviceFallbackPortal() {
+    wm.process();
+    if (wm.getConfigPortalActive() && WiFi.status() == WL_CONNECTED) wm.stopConfigPortal();
+    if (wm.getConfigPortalActive()) return;
+    fallbackPortalOpen = false;
+    // Same as after the boot portal: a failed portal upload leaves the strip blanked.
+    isBlanking.store(false, std::memory_order_relaxed);
+    server.begin();
+    lastLinkAt = millis();
+    LOG_INFO("config portal closed");
 }
 
 void serviceNetwork() {
@@ -160,8 +200,13 @@ void serviceNetwork() {
         lastCoolRecalc = millis();
     }
 
-    if (WiFi.status() == WL_CONNECTED) {
+    if (fallbackPortalOpen) {
+        serviceFallbackPortal();
+    } else if (WiFi.status() == WL_CONNECTED) {
+        lastLinkAt = millis();
         startNetServices();                       // no-op after the first call
+    } else if (millis() - lastLinkAt > WIFI_PORTAL_FALLBACK_MS) {
+        openFallbackPortal();
     } else if (millis() - wifiRetryAt > WIFI_RETRY_MS) {
         wifiRetryAt = millis();
         WiFi.reconnect();

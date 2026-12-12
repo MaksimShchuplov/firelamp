@@ -339,6 +339,84 @@ void test_spark_heat_range_positive() {
     TEST_ASSERT_LESS_THAN(SPARK_INTENSITY, lo);
 }
 
+// --- Overlay bars (boot, OTA) ------------------------------------------------
+// The bars used to read contrast-shaped palette entries (192, 200, 240), which
+// landed on the 0x80 seam and went black in Ember at contrast 69-70 (boot) and
+// 80-82 (OTA fill). They now take fixed heatRamp inputs, so no contrast can
+// move them; these pin that every theme lights them and the default look stays.
+
+static const uint8_t OVERLAY_T192[] = {BOOT_BAR_T192, OTA_BAR_FILL_T192, OTA_BAR_TIP_T192};
+
+void test_overlay_bars_are_lit_in_every_theme() {
+    for (uint8_t t : OVERLAY_T192) {
+        TEST_ASSERT_TRUE(t < 192);                  // heatRamp's input range
+        TEST_ASSERT_TRUE((t & 0x3F) != 0);          // off the seams, where ramp wraps to 0
+        for (uint8_t th = 0; th < THEME_COUNT; th++) {
+            const Rgb8 c = heatRamp(th, t);
+            TEST_ASSERT_TRUE_MESSAGE(c.r + c.g + c.b >= 60, "overlay bar too dark to see");
+        }
+    }
+}
+
+void test_overlay_bars_look_unchanged_at_default_contrast() {
+    static const int OLD_IDX[] = {192, 200, 240};
+    const float power = palettePower(CONTRAST_DEFAULT);
+    for (uint8_t th = 0; th < THEME_COUNT; th++)
+        for (int k = 0; k < 3; k++) {
+            const Rgb8 now = heatRamp(th, OVERLAY_T192[k]);
+            const Rgb8 was = heatRamp(th, paletteT192(power, OLD_IDX[k]));
+            TEST_ASSERT_EQUAL_UINT8(was.r, now.r);
+            TEST_ASSERT_EQUAL_UINT8(was.g, now.g);
+            TEST_ASSERT_EQUAL_UINT8(was.b, now.b);
+        }
+}
+
+// --- Blend 0 warm-up ---------------------------------------------------------
+
+// FastLED 3.9.4 nblend for one channel: 0 returns at once, 255 copies.
+static uint8_t nblendChannel(uint8_t a, uint8_t b, uint8_t amt) {
+    if (amt == 0)   return a;
+    if (amt == 255) return b;
+    return (uint8_t)(((int)a * 256 + b + ((int)b - (int)a) * amt) >> 8);
+}
+
+void test_effective_blend_lifts_only_blend_zero_and_only_during_warm_up() {
+    TEST_ASSERT_EQUAL_UINT8(BLEND_DEFAULT, effectiveBlend(0, 0));
+    TEST_ASSERT_EQUAL_UINT8(BLEND_DEFAULT, effectiveBlend(0, FIRE_WARMUP_FRAMES - 1));
+    TEST_ASSERT_EQUAL_UINT8(0, effectiveBlend(0, FIRE_WARMUP_FRAMES));
+    TEST_ASSERT_EQUAL_UINT8(0, effectiveBlend(0, 0xFFFF));
+    for (int ui = 1; ui < 256; ui++)
+        for (int f = 0; f <= FIRE_WARMUP_FRAMES + 1; f++)
+            TEST_ASSERT_EQUAL_UINT8(ui, effectiveBlend((uint8_t)ui, (uint16_t)f));
+}
+
+void test_blend_zero_replaces_the_overlay_frame_then_freezes_the_flames() {
+    // A pixel left holding the boot bar; the flames want something else. The
+    // frame counter runs as in fireEffect(): reset by the overlay, then counts.
+    const Rgb8 bar  = heatRamp(1, BOOT_BAR_T192);
+    const Rgb8 fire = {180, 20, 0};
+    Rgb8 px = bar;
+    uint16_t frames = 0;
+    for (int i = 0; i < FIRE_WARMUP_FRAMES; i++) {
+        const uint8_t b = effectiveBlend(0, frames);
+        if (frames < FIRE_WARMUP_FRAMES) frames++;
+        px = {nblendChannel(px.r, fire.r, b), nblendChannel(px.g, fire.g, b), nblendChannel(px.b, fire.b, b)};
+    }
+    // Integer nblend stalls once a step rounds to nothing: within 256/amount.
+    const uint8_t stall = 256 / BLEND_DEFAULT + 1;
+    TEST_ASSERT_UINT8_WITHIN(stall, fire.r, px.r);
+    TEST_ASSERT_UINT8_WITHIN(stall, fire.g, px.g);
+    TEST_ASSERT_UINT8_WITHIN(stall, fire.b, px.b);
+    const Rgb8 frozen = px;
+    for (int i = 0; i < 100; i++) {
+        const uint8_t b = effectiveBlend(0, frames);
+        px = {nblendChannel(px.r, 0, b), nblendChannel(px.g, 0, b), nblendChannel(px.b, 0, b)};
+    }
+    TEST_ASSERT_EQUAL_UINT8(frozen.r, px.r);
+    TEST_ASSERT_EQUAL_UINT8(frozen.g, px.g);
+    TEST_ASSERT_EQUAL_UINT8(frozen.b, px.b);
+}
+
 // =============================================================================
 //  mqttResolveBright — ON/OFF brightness state machine
 // =============================================================================
@@ -412,6 +490,22 @@ void test_mqtt_neither_b_nor_state() {
     MqttBrightDelta d = mqttResolveBright(false, false, nullptr, 0, 50, 30);
     TEST_ASSERT_EQUAL_INT(-1, d.bright);
     TEST_ASSERT_EQUAL_INT(30, d.last_b);
+}
+
+void test_mqtt_huge_b_is_full_brightness_not_off() {
+    // {"b":1e10} / {"b":3000000000}: as<int>() gave 0 and switched the lamp off
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, mqttClampBright(1e10f));
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, mqttClampBright(3000000000.0f));
+    MqttBrightDelta d = mqttResolveBright(true, false, nullptr, mqttClampBright(1e10f), 70, 70);
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, d.bright);
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, d.last_b);
+}
+
+void test_mqtt_b_clamps_low_and_truncates() {
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MIN, mqttClampBright(-5.0f));
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MIN, mqttClampBright(-1e10f));
+    TEST_ASSERT_EQUAL_INT(60, mqttClampBright(60.7f));
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, mqttClampBright(250.0f));
 }
 
 // =============================================================================
@@ -892,6 +986,10 @@ int main() {
     RUN_TEST(test_higher_cooling_setting_raises_every_row_ceiling);
     RUN_TEST(test_spark_base_rows_within_grid);
     RUN_TEST(test_spark_heat_range_positive);
+    RUN_TEST(test_overlay_bars_are_lit_in_every_theme);
+    RUN_TEST(test_overlay_bars_look_unchanged_at_default_contrast);
+    RUN_TEST(test_effective_blend_lifts_only_blend_zero_and_only_during_warm_up);
+    RUN_TEST(test_blend_zero_replaces_the_overlay_frame_then_freezes_the_flames);
 
     RUN_TEST(test_mqtt_bright_only_mid);
     RUN_TEST(test_mqtt_bright_zero_does_not_update_last_b);
@@ -905,6 +1003,8 @@ int main() {
     RUN_TEST(test_mqtt_b_and_off_saves_new_b_as_last_b);
     RUN_TEST(test_mqtt_b_and_on_skips_on_restore);
     RUN_TEST(test_mqtt_neither_b_nor_state);
+    RUN_TEST(test_mqtt_huge_b_is_full_brightness_not_off);
+    RUN_TEST(test_mqtt_b_clamps_low_and_truncates);
 
     RUN_TEST(test_lava_dx_wraps_the_short_way_round);
     RUN_TEST(test_lava_field_is_seamless_across_the_tube_join);

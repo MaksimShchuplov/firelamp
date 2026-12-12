@@ -175,7 +175,9 @@ static void handleInfo() {
              "{\"flash_mb\":%u,\"free_heap\":%u,\"min_heap\":%u,"
              "\"rssi_dbm\":%d,\"uptime_s\":%lu,\"ip\":\"%s\","
              "\"led_stack_free\":%lu,\"reset\":\"%s\",\"crashes\":%lu,"
-             "\"version\":\"" FIRMWARE_VERSION "\",\"build\":\"" __DATE__ " " __TIME__ "\"}",
+             // build_n: a rebuild of the same commit keeps the version, so the
+             // UI needs it to tell the new image from the old one after an OTA.
+             "\"version\":\"" FIRMWARE_VERSION "\",\"build_n\":%lu,\"build\":\"" __DATE__ " " __TIME__ "\"}",
              (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)),
              (unsigned)ESP.getFreeHeap(),
              (unsigned)ESP.getMinFreeHeap(),
@@ -183,7 +185,7 @@ static void handleInfo() {
              (unsigned long)(millis() / 1000),
              ip.c_str(),
              (unsigned long)watermark,
-             resetReasonName(), (unsigned long)bootCrashCount);
+             resetReasonName(), (unsigned long)bootCrashCount, (unsigned long)BUILD_N);
     server.send(200, "application/json", j);
 }
 

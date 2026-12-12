@@ -79,7 +79,7 @@ void initMqtt() {
 
             // Numeric only: {"b":null} or a string b would otherwise be treated
             // as b=0 and switch the lamp off. Floats are accepted — automations
-            // send 50.5 — and truncate through the (int) cast below.
+            // send 50.5 — and truncate in mqttClampBright().
             bool hadB     = doc["b"].is<int>() || doc["b"].is<float>();
             bool hadState = doc.containsKey("state");
 
@@ -89,7 +89,7 @@ void initMqtt() {
             MqttBrightDelta bd = mqttResolveBright(
                 hadB, hadState,
                 hadState ? (const char *)doc["state"] : nullptr,
-                hadB ? (int)doc["b"] : 0,
+                hadB ? mqttClampBright(doc["b"].as<float>()) : 0,
                 (uint8_t)uiBright.load(std::memory_order_relaxed), lastOnBright);
             lastOnBright = bd.last_b;
             if (bd.bright >= 0) setBright(bd.bright);

@@ -37,9 +37,10 @@ function sheetButton(ui, label) {
   for (let i = kids.length - 1; i >= 0; i--) if (kids[i].textContent === label) return kids[i];
   throw new Error(`sheet button "${label}" not found`);
 }
-async function checkAndInstall(ui, current, latest) {
+/** `extra` adds fields to the /checkupdate answer (e.g. current_build_n). */
+async function checkAndInstall(ui, current, latest, extra) {
   ui.el('chk').click();
-  await ui.respond(ui.last('/checkupdate'), { current, latest, update_available: true });
+  await ui.respond(ui.last('/checkupdate'), Object.assign({ current, latest, update_available: true }, extra));
   ui.el('chk').click();                                  // now the install handler
   sheetButton(ui, 'Install').click();
   await ui.flush();

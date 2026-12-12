@@ -168,12 +168,46 @@ describe('MQTT form (mqtt.js)', () => {
     const call = await saveMqtt(ui);
     assert.equal(ui.el('mqsave').disabled, true, 'locked against a double tap');
     await ui.respond(call, { ok: true });
+    await ui.respond(ui.last('/getmqtt'), { ip: FORM.ip, pt: 1883, u: FORM.u, p_set: true, t: FORM.t });
     assert.equal(text(ui, 'mqst'), 'Saved ✓');
     assert.equal(ui.el('mqst').style.color, GREEN);
     await ui.advance(1499);
     assert.equal(ui.el('mqsave').disabled, true);
     await ui.advance(1);
     assert.equal(text(ui, 'mqst'), '');
+    assert.equal(ui.el('mqsave').disabled, false);
+  });
+
+  test('the password is sent exactly as typed, leading and trailing spaces included', async () => {
+    const ui = await bootLoadedMqtt();
+    fillMqtt(ui, Object.assign({}, FORM, { p: ' pw ', t: ' home/lamp ' }));
+    const form = new URLSearchParams((await saveMqtt(ui)).opts.body);
+    assert.equal(form.get('p'), ' pw ');
+    assert.equal(form.get('t'), 'home/lamp', 'other fields are still trimmed');
+  });
+
+  // The lamp rewrites a topic or port it cannot use and answers only {ok:true}.
+  test('after a successful save the form shows what the lamp stored', async () => {
+    const ui = await bootLoadedMqtt();
+    fillMqtt(ui, Object.assign({}, FORM, { pt: '70000', t: 'home lamp' }));
+    const call = await saveMqtt(ui);
+    assert.equal(ui.callsTo('/getmqtt').length, 1, 'precondition: loaded once at boot');
+    await ui.respond(call, { ok: true });
+    assert.equal(ui.callsTo('/getmqtt').length, 2, 'stored settings re-read after the save');
+    await ui.respond(ui.last('/getmqtt'), { ip: FORM.ip, pt: 1883, u: FORM.u, p_set: true, t: 'homelamp' });
+    assert.equal(ui.el('mqt').value, 'homelamp');
+    assert.equal(String(ui.el('mqpt').value), '1883');
+    assert.equal(ui.el('mqp').placeholder, 'Saved (enter to replace, - to clear)');
+    assert.equal(text(ui, 'mqst'), 'Saved ✓');
+  });
+
+  test('a save that succeeds is reported even if re-reading the settings fails', async () => {
+    const ui = await bootLoadedMqtt();
+    fillMqtt(ui, FORM);
+    await ui.respond(await saveMqtt(ui), { ok: true });
+    await ui.fail(ui.last('/getmqtt'));
+    assert.equal(text(ui, 'mqst'), 'Saved ✓');
+    await ui.advance(1500);
     assert.equal(ui.el('mqsave').disabled, false);
   });
 

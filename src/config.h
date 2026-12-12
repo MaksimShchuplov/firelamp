@@ -160,13 +160,16 @@
 // ---- Network ---------------------------------------------------------------
 #define WIFI_PORTAL_SSID        "FireLamp-Setup"
 #define WIFI_PORTAL_TIMEOUT_S   120     // portal auto-closes; fire still runs
+#define WIFI_CONNECT_TIMEOUT_S  10      // per boot join attempt
+#define WIFI_CONNECT_RETRIES    2       // boot join attempts (≈22 s in all) before the late-join loop takes over
 #define WIFI_RETRY_MS           15000
+#define WIFI_PORTAL_FALLBACK_MS 600000  // this long without a link reopens the portal: the recovery route for stale credentials
 #define HTTP_TIMEOUT_MS         15000   // per-request timeout for the release lookup and version.json (firmware stream: OTA_DOWNLOAD_TIMEOUT_MS); the fallback URLs' redirect alone took ~11 s in Nov 2026
 #define MDNS_NAME               "firelamp"   // → http://firelamp.local
 #define NVS_COMMIT_DELAY_MS     2500    // defer NVS writes to spare flash endurance
 #define NVS_WRITE_MAX_RETRIES   5       // consecutive flush failures before giving up until next change
 #define RELEASE_API_URL "https://api.github.com/repos/MaksimShchuplov/firelamp/releases/tags/latest"
-// Fallbacks, used only when the release API refuses (e.g. its 60 requests/hour unauthenticated limit).
+// Fallbacks, used only when the release API refuses the lookup or an asset GET (e.g. its 60 requests/hour unauthenticated limit).
 #define FIRMWARE_URL  "https://github.com/MaksimShchuplov/firelamp/releases/latest/download/firmware.bin"
 #define VERSION_URL   "https://github.com/MaksimShchuplov/firelamp/releases/latest/download/version.json"
 #ifndef FIRMWARE_VERSION
@@ -178,7 +181,7 @@
 
 // ---- MQTT -------------------------------------------------------------------
 #define MQTT_CONNECT_TIMEOUT_MS 1500    // TCP connect bound (explicit overload — core-version units do not matter)
-#define MQTT_RECONNECT_MIN_MS   5000    // first retry interval after a failed connect
+#define MQTT_RECONNECT_MIN_MS   5000    // back-off base: the first attempt is immediate, and the waits after failures are 2x, 4x, ... this, up to MAX
 #define MQTT_RECONNECT_MAX_MS   60000   // exponential back-off ceiling while the broker stays down
 
 // ---- Fire algorithm tuning constants (magic numbers extracted) -------------
@@ -201,20 +204,40 @@
 #define UPDCHK_STACK_BYTES      12288   // autoUpdateCheck: TLS handshake + HTTPClient needs ~10 KB stack
 #define OTA_CHECK_RETRY_MAX_MS  1800000 // back-off ceiling for the boot-time version check (8 s → 32 s → 128 s → 512 s → 30 min)
 #define OTA_CHECK_MAX_TRIES     6       // then give up: a lamp with no internet must not pin the 12 KB stack forever
-#define OTA_DOWNLOAD_TIMEOUT_MS 60000   // per-chunk idle timeout for firmware binary stream; version.json uses HTTP_TIMEOUT_MS
+#define OTA_DOWNLOAD_TIMEOUT_MS 60000   // firmware download: connect/header timeout, and the idle deadline handleUpdate() keeps itself (no byte for this long ends it); version.json uses HTTP_TIMEOUT_MS
+// /flash upload socket keepalive. The core's multipart reader waits for the next
+// byte with no time bound while the socket looks connected, and lwIP's default
+// keepalive (2 h idle + 9 x 75 s) is the only thing that notices an uploader
+// that vanished without a FIN: until then loop(), MQTT and the web UI are stuck.
+// These make it give up ~25 s after the last byte (idle + count x interval).
+#define FLASH_KEEPALIVE_IDLE_S  10
+#define FLASH_KEEPALIVE_INTVL_S 5
+#define FLASH_KEEPALIVE_COUNT   3
 
 // ---- Boot animation (Core 0, isBooting render path) ------------------------
-// Palette entry for the loading bar: 192/255 ≈ 75% heat → warm orange on any theme.
-#define BOOT_BAR_PALETTE_IDX    192
+// Bar colours are heatRamp() inputs (t192, 0..191), not palette indices: palette
+// entries follow the contrast curve and land on the 0x40/0x80 seams at some
+// settings (Ember went black at contrast 69-70 / 80-82). Keep these off the 0x40
+// multiples. Values are what indices 192/200/240 gave at contrast 50, so the bars
+// look unchanged at the default.
+#define BOOT_BAR_T192           0x8F
 #define BOOT_BAR_PULSE_BPM      45      // beatsin8 speed for the gentle boot-bar flicker
 #define BOOT_BAR_PULSE_DEPTH    160     // beatsin8 high end (0 = unaffected, 255 = black)
 #define BOOT_ROW_ADVANCE_MS     100     // one row added to the bar every N ms
 
 // ---- OTA progress animation (Core 0, isUpdating render path) ---------------
-#define OTA_BAR_FILL_IDX        200     // palette entry for fully-filled bar segments
-#define OTA_BAR_TIP_IDX         240     // palette entry for the glowing leading edge
+#define OTA_BAR_FILL_T192       0x95    // heatRamp input for fully-filled bar segments
+#define OTA_BAR_TIP_T192        0xB3    // heatRamp input for the glowing leading edge
 #define OTA_TIP_PULSE_BPM       80      // beatsin8 speed for the tip fade shimmer
 #define OTA_TIP_PULSE_DEPTH     150     // beatsin8 high end
+
+// ---- Fire warm-up after an overlay or another effect -------------------------
+// nblend(…, 0) is a no-op, so at Blend 0 the flames would never replace a boot
+// bar, OTA bar or another effect's last frame. For this many frames after one,
+// the fire renders at BLEND_DEFAULT instead, then freezes. ~2 s at 40 FPS: an
+// empty heat field reaches the top row in ~40 frames, and blend 50 converges
+// the strip in ~10 more.
+#define FIRE_WARMUP_FRAMES      80
 
 // ---- Palette double-buffer ---------------------------------------------------
 // Core 0 snapshots activePal once per frame and reads that buffer for the

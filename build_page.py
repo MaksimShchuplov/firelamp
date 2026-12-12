@@ -70,8 +70,10 @@ def build_page(source, target, env):
     ui     = os.path.join(root, "ui")
     out    = os.path.join(root, "src", "page.h")
 
-    # Files are joined with a newline so one file's last line can never run
-    # into the next file's first (a missing ';' before a '(' line would).
+    # Files are joined with a newline so a trailing // comment or a final token
+    # cannot merge with the next file's first line. It does NOT stop ASI from
+    # continuing an unterminated last statement into a next file that starts
+    # with ( [ or `, so every file must end in a complete statement.
     css = "\n".join(read(os.path.join(ui, p)) for p in CSS_FILES)
     js  = "\n".join(read(os.path.join(ui, p)) for p in JS_FILES)
     css_ver, js_ver = asset_version(css), asset_version(js)

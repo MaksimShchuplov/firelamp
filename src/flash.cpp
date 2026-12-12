@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <Update.h>
+#include <lwip/sockets.h>
 #include <atomic>
 #include "globals.h"
 #include "net_helpers.h"
@@ -53,9 +54,23 @@ static void handleFlashPage() {
     ));
 }
 
+// Why: see FLASH_KEEPALIVE_* in config.h. A dead peer then fails connected(),
+// the core ends the upload with UPLOAD_FILE_ABORTED, and that aborts Update.
+static void shortenUploadKeepalive() {
+    WiFiClient c = server.client();
+    const int on = 1, idle = FLASH_KEEPALIVE_IDLE_S, intvl = FLASH_KEEPALIVE_INTVL_S, cnt = FLASH_KEEPALIVE_COUNT;
+    c.setSocketOption(SOL_SOCKET,  SO_KEEPALIVE,  &on,    sizeof(on));
+    c.setSocketOption(IPPROTO_TCP, TCP_KEEPIDLE,  &idle,  sizeof(idle));
+    c.setSocketOption(IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+    c.setSocketOption(IPPROTO_TCP, TCP_KEEPCNT,   &cnt,   sizeof(cnt));
+}
+
 static void handleFlashUpload() {
     HTTPUpload &up = server.upload();
     if (up.status == UPLOAD_FILE_START) {
+        // Before the header check: the core reads the body of a refused
+        // request just the same, so it can hang just the same.
+        shortenUploadKeepalive();
         // s_flashAuth is the header check only. Update errors are left in
         // Update.hasError() so handleFlashDone() can report the real text; clearing
         // the auth flag here used to turn every write/begin failure into a 403.

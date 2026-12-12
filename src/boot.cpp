@@ -67,7 +67,12 @@ void safeBootCheck() {
 // Called from serviceNetwork() once uptime passes BOOT_STABLE_MS — not from
 // setup() — so a crash in the first handlers, the UpdChk TLS fetch or the
 // first MQTT connect still counts. Signals the firmware is stable regardless
-// of WiFi state, and cancels any pending OTA auto-rollback.
+// of WiFi state.
+// The NVS crash counter is the only rollback guard once setup() runs: the
+// core's initArduino() already marked a freshly flashed image valid before
+// setup() (its weak verifyRollbackLater() returns false), so the bootloader's
+// own rollback is never pending by now. The esp_ota call is redundant on this
+// core and only keeps an image from staying unconfirmed if a core stops doing that.
 void markBootSuccess() {
     Preferences p;
     p.begin("boot", false);
@@ -75,5 +80,5 @@ void markBootSuccess() {
     p.putUInt("rolledto", 0);   // a slot address is never 0
     p.end();
     esp_ota_mark_app_valid_cancel_rollback();
-    LOG_INFO("firmware marked as valid (OTA rollback cancelled)");
+    LOG_INFO("boot stable — crash counter cleared");
 }
