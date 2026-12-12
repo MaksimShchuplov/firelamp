@@ -9,10 +9,11 @@
 //  PARAMETER REGISTRY — single source of truth for every UI parameter
 // =============================================================================
 // Each parameter used to be described by its range in config.h, clamped
-// independently in handlers.cpp / mqtt.cpp / gemini.cpp / presets.cpp, and
-// listed across five parallel arrays in presets.cpp. The registry collapses all
-// of that into one table: NVS/JSON/MQTT key, live atomic, default, range, and
-// the side-effect to run when the value changes.
+// independently in handlers.cpp / mqtt.cpp / presets.cpp, and
+// listed across five parallel arrays in presets.cpp. The registry collapses the
+// JSON/MQTT key, live atomic, default, range and change side-effect into one
+// table. It does not own everything: NVS key names (flushPrefs / loadSettings),
+// the HTTP set handlers and the UI mirrors are still written by hand.
 //
 // autoJson = false marks parameters whose JSON handling is NOT a plain clamp
 // (brightness goes through setBright()/gamma and the MQTT ON/OFF state machine),
@@ -30,7 +31,7 @@ struct ParamDesc {
 extern const ParamDesc PARAMS[];
 extern const size_t     PARAM_COUNT;
 
-// Applies every present, numeric, autoJson parameter from a parsed JSON document,
+// Applies every present, numeric (integer or float), autoJson parameter from a parsed JSON document,
 // clamping to range and firing each parameter's side-effect. Returns true if any
 // parameter changed. Brightness (autoJson=false) is left to the caller.
 //
@@ -51,10 +52,14 @@ inline bool applyJsonParams(JsonDocument &doc) {
     size_t np = 0;
     for (size_t i = 0; i < PARAM_COUNT; i++) {
         const ParamDesc &p = PARAMS[i];
-        if (!p.autoJson || !doc[p.key].is<int>()) continue;
-        int v = doc[p.key].as<int>();
-        if      (v < p.lo) v = p.lo;
-        else if (v > p.hi) v = p.hi;
+        // ArduinoJson stores 60.0 as a float, and is<int>() is false for it; Home
+        // Assistant templates render input_number states as "60.0", so accept
+        // floats and truncate, as the brightness path in mqtt.cpp does.
+        if (!p.autoJson || !(doc[p.key].is<int>() || doc[p.key].is<float>())) continue;
+        // Clamp as float: as<int>() of a number outside int range (1e10) returns 0,
+        // which would land on the minimum instead of the maximum.
+        const float f = doc[p.key].as<float>();
+        const int   v = f < (float)p.lo ? (int)p.lo : f > (float)p.hi ? (int)p.hi : (int)f;
         p.value->store((uint8_t)v, std::memory_order_relaxed);
         changed = true;
         if (!p.onChange) continue;

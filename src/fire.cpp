@@ -1,5 +1,9 @@
 #include <Arduino.h>
 #include <FastLED.h>
+#include <esp_system.h>
+#if __has_include(<esp_random.h>)
+#include <esp_random.h>
+#endif
 #include "globals.h"
 #include "fire_math.h"
 
@@ -84,10 +88,11 @@ void updateWind() {
 
 // Called from Core 1 only (network handlers). Not reentrant.
 void recalcCooling() {
-    const uint8_t cooling = uiCooling;   // snapshot atomic once — prevents lo/hi split if Core 1 updates mid-loop
-    const uint8_t lo = (cooling > COOLING_VARIANCE) ? cooling - COOLING_VARIANCE : 0;
+    const CoolBand band = coolBand(uiCooling);   // snapshot atomic once — prevents lo/hi split if Core 1 updates mid-loop
+    // The hardware RNG, not FastLED's random8(): that one updates a single global
+    // seed with a plain read-modify-write, and Core 0 draws from it every frame.
     for (int y = 0; y < ROWS; y++)
-        coolMax[y] = (uint8_t)((random8(lo, (uint8_t)min((int)cooling + COOLING_VARIANCE, 255)) * COOLING_ROW_SCALE) / ROWS + COOLING_ROW_BIAS);
+        coolMax[y] = coolMaxFor(band.lo + esp_random() % (uint32_t)(band.hi - band.lo));
 }
 
 void updatePowerCalc() {
@@ -153,6 +158,19 @@ void fireEffect() {
 
     applyBrightness();  // runs on Core 0, safe alongside FastLED.show()
 
+    // The other effects share brightness, theme and the overlays above. The fire
+    // state below just pauses, so switching back resumes the same flames, and
+    // every renderer nblends into leds[], which cross-fades the switch.
+    const uint8_t fx = uiFx.load(std::memory_order_relaxed);
+    if (fx != FX_FIRE) {
+        if      (fx == FX_AURORA)    auroraEffect();
+        else if (fx == FX_FIREFLIES) firefliesEffect();
+        else                         lavaEffect();
+        if (millis() - lastPowerCalc > POWER_CALC_INTERVAL_MS)
+            updatePowerCalc();
+        return;
+    }
+
     // 1. Cooling — snapshot atomic array once with relaxed order to avoid 40 seq_cst loads (memw on LX7) in the inner loop
     uint8_t coolSnap[ROWS];
     for (int y = 0; y < ROWS; y++) coolSnap[y] = coolMax[y].load(std::memory_order_relaxed);
@@ -175,9 +193,7 @@ void fireEffect() {
             int nx = x + wind;
             if (nx >= COLUMNS) nx -= COLUMNS;
             else if (nx < 0)   nx += COLUMNS;
-            // *3/5 + *2/5 in Q8 fixed-point: 154/256≈0.602, 102/256=0.398, sum=256/256=1.0
-            heat[y][x] = (uint8_t)(((uint16_t)heat[y1][nx] * 154
-                                  + (uint16_t)heat[y2][nx] * 102) >> 8);
+            heat[y][x] = convectHeat(heat[y1][nx], heat[y2][nx]);
         }
     }
 

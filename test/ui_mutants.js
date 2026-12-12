@@ -5,7 +5,7 @@
  * MUTANTS below re-introduces a bug that was actually fixed in these UI paths;
  * ui_mutants_hunt.json holds plausible regressions found by an adversarial
  * mutation hunt (entries marked equivalent carry a proof and are skipped).
- * Each non-equivalent mutant The behavioural suite must FAIL against every one of them; a mutant
+ * The behavioural suite must FAIL against every non-equivalent mutant; a mutant
  * that survives means a regression of that bug would ship green.
  *
  * Mutants are applied in memory by ui_harness.js (UI_MUTATION env) — source
@@ -13,7 +13,8 @@
  * reported as STALE, never counted as killed: after a refactor, update the
  * mutant to describe the same bug against the new code.
  *
- * Equivalent mutants are not listed. Example: dropping a pause check inside the
+ * Equivalent mutants are not in the MUTANTS list below (the hunt file keeps its own,
+ * marked and skipped). Example: dropping a pause check inside the
  * poll interval's callback — pollTid is assigned only by resumePoll(), so the
  * interval cannot exist while paused and that check was removed as dead code.
  *
@@ -50,7 +51,7 @@ const MUTANTS = [
     why: 'without the sequence check an older poll answering late overwrote newer state',
     file: 'js/state.js', find: 'if(seq<pullSeq||lastIn', replace: 'if(lastIn' },
   { id: 'visibility-ignores-pause',
-    why: 'visibilitychange polled during OTA/Surprise and could raise a false offline banner',
+    why: 'visibilitychange polled during an OTA install and could raise a false offline banner',
     file: 'js/state.js', find: "addEventListener('visibilitychange',function(){if(!document.hidden&&!pollPaused)pull();", replace: "addEventListener('visibilitychange',function(){if(!document.hidden)pull();" },
   { id: 'resume-double-interval',
     why: 'resumePoll without clearInterval stacked intervals — two polls per tick, racing seq numbers',
@@ -61,12 +62,6 @@ const MUTANTS = [
   { id: 'reset-via-gated-pull',
     why: 'Reset scheduled pull(), which the slider gate could drop',
     file: 'js/sliders.js', find: "xf('/reset').then(function(r){return r.json();}).then(applyState)", replace: "xf('/reset').then(pull)" },
-  { id: 'ai-resumes-during-ota',
-    why: 'askAI resumed polling and re-enabled itself even when an OTA had started meanwhile',
-    file: 'js/ai.js', find: 'if(!otaActive){btn.disabled=false;resumePoll();}', replace: 'btn.disabled=false;resumePoll();' },
-  { id: 'ai-never-pauses',
-    why: 'Surprise did not pause polling: the 25 s block raised a false offline banner',
-    file: 'js/ai.js', find: '  pausePoll();\n  btn.disabled=true;', replace: '  btn.disabled=true;' },
   { id: 'ota-success-on-uptime-only',
     why: 'a lamp booted < 120 s ago answering with the OLD firmware after a failed flash read as success',
     file: 'js/ota.js', find: '||(otaCur&&d.version===otaCur)', replace: '' },
@@ -99,15 +94,48 @@ const MUTANTS = [
   { id: 'preset-blocks-scroll',
     why: 'preventDefault on touchstart cancelled panning for the whole gesture',
     file: 'js/presets.js', find: 'function onStart(e){pt=setTimeout(', replace: 'function onStart(e){if(e.cancelable)e.preventDefault();pt=setTimeout(' },
-  { id: 'keysave-neterr-generic',
-    why: 'both key-save failures shared one generic "error" state, so a language switch replaced "Network error" with "Ошибка"',
-    file: 'js/ai.js', find: "s.dataset.ks='neterr'", replace: "s.dataset.ks='error'" },
   { id: 'mqtt-hint-erased',
     why: 'with no stored password the field placeholder was set to \'\', wiping the "Password (optional)" hint',
-    file: 'js/mqtt.js', find: ':mqpHint;', replace: ":'';" },
+    file: 'js/lang.js', find: ":(ru?'Пароль (необязательно)':'Password (optional)'));", replace: ":'');" },
   { id: 'offline-banner-stays-exposed',
     why: 'the banner hides by transform, so without aria-hidden a screen reader kept reading "Lamp not responding" after recovery',
     file: 'js/ui.js', find: "b.classList.remove('show');b.setAttribute('aria-hidden','true');", replace: "b.classList.remove('show');" },
+  { id: 'storage-unguarded',
+    why: 'a throwing localStorage (Safari with cookies blocked) aborted the whole bundle at the first read, leaving a dead page',
+    file: 'js/globals.js', find: "function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}", replace: "function lsGet(k){return localStorage.getItem(k);}" },
+  { id: 'focus-guard-on-direct-responses',
+    why: 'a slider that kept focus (desktop Safari) ignored the answer to Reset, a preset load or an effect change',
+    file: 'js/state.js', find: "var ae=fromPoll?document.activeElement:null;", replace: "var ae=document.activeElement;" },
+  { id: 'mqtt-save-unlocked',
+    why: 'Save worked before the stored settings loaded, so a failed load plus Save overwrote the broker, user and port with blanks',
+    file: 'js/mqtt.js', find: "document.getElementById('mqsave').disabled=true;\nfunction loadMqtt", replace: "function loadMqtt" },
+  { id: 'mqtt-help-does-not-retry',
+    why: 'a failed first /getmqtt was never retried, leaving an empty form and (before the lock) a destructive Save',
+    file: 'js/lang.js', find: "if(!mqLoaded)loadMqtt();", replace: "" },
+  { id: 'mqtt-labels-not-translated',
+    why: 'MQTT placeholders, aria-labels and the help/close names stayed English for Russian users',
+    file: 'js/lang.js', find: " mqLabels();\n var hp=", replace: " var hp=" },
+  { id: 'aria-pressed-missing',
+    why: 'screen readers could not tell which theme was selected',
+    file: 'js/state.js', find: "tb.setAttribute('aria-pressed',i===n);", replace: "" },
+  { id: 'preset-save-releases-other-slot',
+    why: 'a slow answer for one slot cleared pendingSlot, so the next slot\'s Save silently did nothing',
+    file: 'js/presets.js', find: "var release=function(){if(pendingSlot===slot&&editSeq===tok)pendingSlot=-1;};", replace: "var release=function(){pendingSlot=-1;};" },
+  { id: 'preset-save-no-refetch-on-failure',
+    why: 'after an aborted or failed save the list kept showing "+" for a slot the lamp had actually saved',
+    file: 'js/presets.js', find: ".catch(function(){clearTimeout(to);release();fetchPresets();});", replace: ".catch(function(){clearTimeout(to);release();});" },
+  { id: 'preset-import-live-fallback',
+    why: 'imported presets missing a key took the LIVE value (an old export got today\'s effect) instead of the default',
+    file: 'js/presets.js', find: "u+='&imp=1';", replace: "" },
+  { id: 'preset-import-blank-name',
+    why: 'a whitespace-only name imported as a filled slot with an empty label',
+    file: 'js/presets.js', find: "var nm=String(pr.name).trim();", replace: "var nm=String(pr.name);" },
+  { id: 'mqtt-load-no-timeout',
+    why: 'a hung /getmqtt left mqLoading set forever: Help could not retry and Save stayed locked until a reload',
+    file: 'js/mqtt.js', find: "fetch('/getmqtt',{signal:ac.signal})", replace: "fetch('/getmqtt')" },
+  { id: 'preset-save-ignores-edit-token',
+    why: 'an aborted save for slot N cleared the pending state of a newer edit of the same slot N',
+    file: 'js/presets.js', find: "if(pendingSlot===slot&&editSeq===tok)pendingSlot=-1;", replace: "if(pendingSlot===slot)pendingSlot=-1;" },
 ];
 
 // Optional second list: plausible regressions found by an adversarial mutation hunt.
@@ -124,7 +152,13 @@ function runSuite(m) {
   return new Promise(resolve => {
     const env = Object.assign({}, process.env);
     if (m) env.UI_MUTATION = JSON.stringify(m); else delete env.UI_MUTATION;
-    const child = spawn(process.execPath, ['--test', SUITE], { cwd: ROOT, env });
+    // A reporter set through NODE_OPTIONS would clash with the explicit one below.
+    if (env.NODE_OPTIONS) env.NODE_OPTIONS = env.NODE_OPTIONS.split(/\s+/).filter(o => !/^--test-reporter/.test(o)).join(' ');
+    // The verdicts below parse TAP ('# pass N', '# fail N', 'not ok'). Ask for it
+    // explicitly: the default reporter for a non-TTY changed to 'spec' on the CI
+    // runner's newer Node, the baseline then looked red, and a missing '# fail'
+    // line would have counted every mutant as survived.
+    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', SUITE], { cwd: ROOT, env });
     let out = '';
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });
@@ -162,9 +196,11 @@ async function main() {
       if (!sourceHas(m)) { results[i] = { m, status: 'STALE', note: `find-string no longer in ui/${m.file}` }; continue; }
       const out = await runSuite(m);
       if (/UI_MUTATION #\d+/.test(out)) { results[i] = { m, status: 'STALE', note: 'harness rejected the mutation' }; continue; }
-      const failed = ((out.match(/^# fail (\d+)/m) || [0, '0'])[1]) | 0;
+      const tally = out.match(/^# fail (\d+)/m);
+      if (!tally) { results[i] = { m, status: 'STALE', note: 'no TAP summary in the test output — runner/reporter mismatch' }; continue; }
+      const failed = tally[1] | 0;
       const names = [...out.matchAll(/^\s*not ok \d+ - (.+)$/gm)].map(x => x[1])
-        .filter(n => !/\.test\.js$/.test(n) && !/^(poll lifecycle|sliders|OTA|Surprise|preset|shipped)/.test(n));
+        .filter(n => !/\.test\.js$/.test(n) && !/^(poll lifecycle|sliders|OTA|preset|shipped)/.test(n));
       results[i] = failed > 0 ? { m, status: 'killed', note: names.slice(0, 2).join('; ') } : { m, status: 'SURVIVED', note: m.why };
     }
   }));

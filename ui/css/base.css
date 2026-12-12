@@ -1,4 +1,4 @@
-
+.ld body{visibility:hidden}
 @property --ar{syntax:'<number>';initial-value:255;inherits:true}
 @property --ag{syntax:'<number>';initial-value:120;inherits:true}
 @property --ab{syntax:'<number>';initial-value:20;inherits:true}

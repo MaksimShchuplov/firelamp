@@ -170,18 +170,6 @@ describe('name box prefill', () => {
     assert.equal(ui.el('prename').value, 'Cozy');
   });
 
-  test('the AI effect name is offered until a slider changes the look', async () => {
-    const ui = await boot();
-    ui.el('surprise').click();
-    await ui.flush();
-    await ui.respond(ui.last('/surprise'), Object.assign(ui.state(), { name: 'Aurora' }));
-    await tapSlot(ui, 1);
-    assert.equal(ui.el('prename').value, 'Aurora', 'AI name offered right after Surprise Me');
-    ui.el('precancel').click();
-    await moveSlider(ui, 'sb', 30);
-    await tapSlot(ui, 2);
-    assert.equal(ui.el('prename').value, 'Preset 3', 'stale AI name no longer offered');
-  });
 });
 
 // ===========================================================================
@@ -395,17 +383,17 @@ describe('import', () => {
       { slot: 3, name: 'Ice' },
     ]);
     assert.deepEqual(ui.pending('/savepreset').map(c => c.url),
-      ['/savepreset?slot=0&name=Cozy&b=40&c=55&co=46&sp=26&bl=50&th=2'],
+      ['/savepreset?slot=0&name=Cozy&b=40&c=55&co=46&sp=26&bl=50&th=2&imp=1'],
       'only the first save is in flight');
     assert.equal(csrf(ui.last('/savepreset')), CSRF);
     const presetsBefore = ui.callsTo('/getpresets').length;
     await ui.respond(ui.last('/savepreset'), { ok: true });
-    assert.deepEqual(ui.pending('/savepreset').map(c => c.url), ['/savepreset?slot=3&name=Ice'],
+    assert.deepEqual(ui.pending('/savepreset').map(c => c.url), ['/savepreset?slot=3&name=Ice&imp=1'],
       'the next save starts only after the previous one answered');
     await ui.respond(ui.last('/savepreset'), { ok: true });
     assert.deepEqual(ui.callsTo('/savepreset').map(c => c.url), [
-      '/savepreset?slot=0&name=Cozy&b=40&c=55&co=46&sp=26&bl=50&th=2',
-      '/savepreset?slot=3&name=Ice',
+      '/savepreset?slot=0&name=Cozy&b=40&c=55&co=46&sp=26&bl=50&th=2&imp=1',
+      '/savepreset?slot=3&name=Ice&imp=1',
     ], 'slots 8 and -1 were never sent');
     assert.equal(ui.callsTo('/getpresets').length, presetsBefore + 1, 'slot list refreshed after import');
   });
@@ -415,13 +403,59 @@ describe('import', () => {
     await importFile(ui, [{ slot: 0, name: 'A' }, { slot: 1, name: 'B' }]);
     await ui.fail(ui.last('/savepreset'));
     assert.deepEqual(ui.callsTo('/savepreset').map(c => c.url),
-      ['/savepreset?slot=0&name=A', '/savepreset?slot=1&name=B']);
+      ['/savepreset?slot=0&name=A&imp=1', '/savepreset?slot=1&name=B&imp=1']);
   });
 
   test('the file input is cleared so the same file can be imported again', async () => {
     const ui = await boot();
     await importFile(ui, [{ slot: 0, name: 'A' }]);
     assert.equal(ui.el('prfile').value, '');
+  });
+
+  test('a JSON file that is not an array is rejected like a non-JSON file', async () => {
+    for (const content of ['{"slot":0,"name":"A"}', '"[]"', 'null']) {
+      const ui = await boot();
+      await importFile(ui, content);
+      assert.deepEqual(ui.alerts, ['Invalid presets file'], content);
+      assert.equal(ui.callsTo('/savepreset').length, 0, content);
+    }
+  });
+
+  test('entries that are not objects, or lack a numeric slot or a name, are skipped', async () => {
+    const ui = await boot();
+    await importFile(ui, [null, false, 7, { name: 'NoSlot' }, { slot: '2', name: 'StringSlot' },
+      { slot: 1 }, { slot: 1, name: '' }, { slot: 5, name: 'Kept' }]);
+    assert.deepEqual(ui.callsTo('/savepreset').map(c => c.url), ['/savepreset?slot=5&name=Kept&imp=1']);
+  });
+
+  test('boundary slots 0 and 7 are accepted', async () => {
+    const ui = await boot();
+    await importFile(ui, [{ slot: 0, name: 'First' }, { slot: 7, name: 'Last' }]);
+    await ui.respond(ui.last('/savepreset'), { ok: true });
+    assert.deepEqual(ui.callsTo('/savepreset').map(c => c.url),
+      ['/savepreset?slot=0&name=First&imp=1', '/savepreset?slot=7&name=Last&imp=1']);
+  });
+
+  test('only numeric values of known keys are sent, the effect included', async () => {
+    const ui = await boot();
+    await importFile(ui, [{ slot: 2, name: 'Mix', b: '40', c: 55, fx: 3, th: null, extra: 9, w: 12 }]);
+    assert.equal(ui.last('/savepreset').url, '/savepreset?slot=2&name=Mix&c=55&fx=3&imp=1');
+  });
+
+  test('names are clamped to 15 codepoints, so an emoji is never split into a lone surrogate', async () => {
+    const ui = await boot();
+    // 14 ASCII + an emoji: the 15th UTF-16 unit is the emoji's high surrogate.
+    await importFile(ui, [{ slot: 0, name: 'A'.repeat(14) + '🔥tail' }]);
+    assert.equal(ui.alerts.length, 0, 'no URIError from encodeURIComponent');
+    assert.equal(nameParam(ui.last('/savepreset')), 'A'.repeat(14) + '🔥');
+  });
+
+  test('special characters in an imported name are percent-encoded', async () => {
+    const ui = await boot();
+    await importFile(ui, [{ slot: 0, name: 'R&B #1+x=y' }]);
+    assert.equal(ui.last('/savepreset').url,
+      '/savepreset?slot=0&name=' + encodeURIComponent('R&B #1+x=y') + '&imp=1');
+    assert.equal(nameParam(ui.last('/savepreset')), 'R&B #1+x=y');
   });
 
   test('a non-JSON file shows the "Invalid presets file" alert and sends nothing', async () => {

@@ -26,12 +26,14 @@ WiFiManager wm;
 Preferences prefs;
 
 std::atomic<uint8_t>  uiBright    {BRIGHT_DEFAULT};
+uint8_t               lastOnBright = BRIGHT_DEFAULT;
 std::atomic<uint8_t>  uiContrast  {CONTRAST_DEFAULT};
 std::atomic<uint8_t>  uiCooling   {COOLING_DEFAULT};
 std::atomic<uint8_t>  uiSparking  {SPARKING_DEFAULT};
 std::atomic<uint8_t>  uiBlend     {BLEND_DEFAULT};
 std::atomic<uint8_t>  uiTheme     {THEME_DEFAULT};
-std::atomic<uint8_t>  appliedRaw  {0};
+std::atomic<uint8_t>  uiFx        {FX_DEFAULT};
+std::atomic<uint8_t>  appliedRaw  {BRIGHT_RAW_BOOT};
 std::atomic<uint32_t> currentPowerMw{0};
 std::atomic<bool>     updatePending{false};
 
@@ -82,9 +84,11 @@ void setup() {
 
 #if COLOR_TEST
     // Strip MUST show solid RED. Green/blue → wrong LED_COLOR_ORDER in config.h.
+    // Runs at FastLED's default scale: the boot scale below would keep it dark.
     fill_solid(leds, NUM_LEDS, CRGB(255, 0, 0));
     FastLED.show(); delay(1000); FastLED.clear(true);
 #endif
+    FastLED.setBrightness(BRIGHT_RAW_BOOT);   // keeps FastLED in step with appliedRaw's initial value
 
     std::fill(std::begin(windDir),    std::end(windDir),    0.0f);
     std::fill(std::begin(windTarget), std::end(windTarget), 0.0f);
@@ -108,10 +112,11 @@ void setup() {
     );
     if (ok != pdPASS) {
         // Do NOT call markBootSuccess() here — the firmware didn't fully initialise.
-        // Leaving the OTA rollback watchdog armed lets the bootloader roll back a
-        // bad OTA image that consistently fails LEDTask creation (heap exhaustion).
-        LOG_ERROR("LEDTask creation failed (heap?) — rebooting");
-        ESP.restart();
+        // abort() rather than ESP.restart(): safeBootCheck() counts only panic and
+        // watchdog resets, so an image that consistently fails LEDTask creation
+        // (heap exhaustion) must reset as a panic to reach the three-crash rollback.
+        LOG_ERROR("LEDTask creation failed (heap?) — aborting so the boot-loop counter sees it");
+        abort();
     }
     
     startNetwork(); // joins WiFi → starts web server (non-blocking)
@@ -120,9 +125,10 @@ void setup() {
     // it once uptime passes BOOT_STABLE_MS, so a crash in the first handlers,
     // the UpdChk TLS fetch or the first MQTT connect still counts toward rollback.
 
-    // LEDTask has been rendering throughout the WiFi join — the watermark is
-    // meaningful by now. A shrinking value across framework upgrades is the
-    // early warning before a stack overflow.
+    // LEDTask has rendered only the boot bar so far: the fire and the other effect
+    // renderers have not run yet, so this is a floor, not the peak. /debug reports
+    // the live watermark (led_stack_free); a shrinking value across framework
+    // upgrades is the early warning before a stack overflow.
     LOG_INFO("LEDTask stack watermark: %u bytes free of %u",
              (unsigned)uxTaskGetStackHighWaterMark(ledTaskHandle), LEDTASK_STACK_BYTES);
 }

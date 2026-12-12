@@ -6,6 +6,16 @@
 #include "mqtt.h"
 
 void loadSettings() {
+    // The Gemini integration was removed; erase the API key it left in NVS so
+    // the secret does not linger in flash. A read-only begin() fails (with a
+    // harmless log line) when the namespace no longer exists.
+    {
+        Preferences g;
+        if (g.begin("gemini", true)) {
+            g.end();
+            if (g.begin("gemini", false)) { g.clear(); g.end(); }
+        }
+    }
     prefs.begin("lamp", false);
     // "bright2": key renamed from "bright" after gamma curve change to force
     // NVS re-read on existing devices; keep as-is to preserve field settings.
@@ -15,6 +25,7 @@ void loadSettings() {
     uiSparking = prefs.getUChar("sparking", SPARKING_DEFAULT);
     uiBlend    = prefs.getUChar("blend",    BLEND_DEFAULT);
     uiTheme    = prefs.getUChar("theme",    THEME_DEFAULT);
+    uiFx       = prefs.getUChar("fx",       FX_DEFAULT);
     // Sanity-clamp in case NVS held out-of-range bytes from a corrupt write
     // or a downgrade from a future firmware with wider parameter ranges.
     uiBright   = (uint8_t)constrain((int)uiBright,   BRIGHT_MIN,   BRIGHT_MAX);
@@ -23,6 +34,11 @@ void loadSettings() {
     uiSparking = (uint8_t)constrain((int)uiSparking, SPARKING_MIN, SPARKING_MAX);
     uiBlend    = (uint8_t)constrain((int)uiBlend,    BLEND_MIN,    BLEND_MAX);
     uiTheme    = (uint8_t)constrain((int)uiTheme,    0,            THEME_COUNT - 1);
+    uiFx       = (uint8_t)constrain((int)uiFx,       0,            FX_COUNT - 1);
+    // A saved brightness of 0 (switched off) must not become the ON restore
+    // point; before the first flush the key is absent and ON gives the default.
+    lastOnBright = uiBright > 0 ? (uint8_t)uiBright
+                 : (uint8_t)constrain((int)prefs.getUChar("bright_on", BRIGHT_DEFAULT), 1, BRIGHT_MAX);
     applyBrightness();
     buildHeatPalette();
     recalcCooling();
@@ -82,7 +98,13 @@ void startNetwork() {
     wm.setConfigPortalTimeout(WIFI_PORTAL_TIMEOUT_S);
     wm.setConnectRetries(2);
 
-    if (wm.autoConnect(WIFI_PORTAL_SSID)) {
+    const bool joined = wm.autoConnect(WIFI_PORTAL_SSID);
+    // The pre-OTA callback above blanks the strip for a restart that a successful
+    // portal upload performs before this line. A failed or aborted upload (wrong
+    // file, dropped link) never restarts, and nothing else clears the flag, so
+    // without this the lamp would stay dark for the rest of the boot.
+    isBlanking.store(false, std::memory_order_relaxed);
+    if (joined) {
         startNetServices();
     } else {
         LOG_WARN("WiFi not configured — connect to \"%s\"", WIFI_PORTAL_SSID);
@@ -91,7 +113,6 @@ void startNetwork() {
     registerBasicHandlers();
     registerPresetHandlers();
     registerOtaHandlers();
-    registerGeminiHandlers();
     registerMqttHandlers();
     registerFlashHandlers();
     registerPwaHandlers();

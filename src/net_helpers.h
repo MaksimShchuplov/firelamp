@@ -17,10 +17,10 @@
 // Formats current lamp state into buf as JSON {b,c,co,sp,w,bl,th,upd}.
 void formatState(char *buf, size_t len);
 
-// Sends current lamp state as JSON {b,c,co,sp,w,bl,th,upd}.
+// Sends current lamp state as JSON {b,c,co,sp,w,bl,th,fx,upd}.
 void sendVal();
 
-// Writes all 6 UI params to NVS via the global prefs handle. Returns true on success.
+// Writes every UI param (b,c,co,sp,bl,th,fx) to NVS via the global prefs handle. Returns true on success.
 [[nodiscard]] bool flushPrefs();
 
 // =============================================================================
@@ -31,7 +31,6 @@ void registerBasicHandlers();   // handlers.cpp: root, state, set*, reset, info,
 void registerPresetHandlers();  // presets.cpp:  getpresets, savepreset, loadpreset, deletepreset
 void registerOtaHandlers();     // ota.cpp:      checkupdate, update
 void startAutoUpdateTask();     // ota.cpp:      launch background version-check FreeRTOS task
-void registerGeminiHandlers();  // gemini.cpp:   surprise, setgeminikey, geminikey
 void registerFlashHandlers();   // flash.cpp:    /flash manual firmware upload (recovery)
-void registerPwaHandlers();     // pwa.cpp:      manifest.json, sw.js
+void registerPwaHandlers();     // pwa.cpp:      manifest.json, icon.png
 void loadSettings();

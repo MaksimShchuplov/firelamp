@@ -37,9 +37,9 @@ bool parseIntArg(const char *name, int lo, int hi, int &out) {
 
 void formatState(char *buf, size_t len) {
     snprintf(buf, len,
-             "{\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"w\":%.1f,\"bl\":%d,\"th\":%d,\"upd\":%d}",
+             "{\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"w\":%.1f,\"bl\":%d,\"th\":%d,\"fx\":%d,\"upd\":%d}",
              (int)uiBright, (int)uiContrast, (int)uiCooling, (int)uiSparking,
-             (float)currentPowerMw / 1000.0f, (int)uiBlend, (int)uiTheme, updatePending ? 1 : 0);
+             (float)currentPowerMw / 1000.0f, (int)uiBlend, (int)uiTheme, (int)uiFx, updatePending ? 1 : 0);
 }
 
 void sendVal() {
@@ -59,6 +59,8 @@ bool flushPrefs() {
     ok &= (prefs.putUChar("sparking", uiSparking) != 0);
     ok &= (prefs.putUChar("blend",    uiBlend)    != 0);
     ok &= (prefs.putUChar("theme",    uiTheme)    != 0);
+    ok &= (prefs.putUChar("fx",       uiFx)       != 0);
+    ok &= (prefs.putUChar("bright_on", lastOnBright) != 0);
     return ok;
 }
 
@@ -88,16 +90,37 @@ static void handleRoot() {
     server.sendHeader("Referrer-Policy", "no-referrer");
     server.sendHeader("Content-Security-Policy",
         "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'");
+    // Carries the live parameters and the ?v= of the assets it needs, so it is
+    // never reused from cache: after an OTA it must name the new bundle.
+    server.sendHeader("Cache-Control", "no-cache");
     server.setContentLength(CONTENT_LENGTH_UNKNOWN);
     server.send(200, "text/html", "");
     server.sendContent_P(PAGE);
-    char init[96];
-    snprintf(init, sizeof(init), "<script>pb(%d);pc(%d);pco(%d);psp(%d);pbl(%d);pth(%d);</script>",
+    char init[256];
+    // Un-hide first (see link_assets() in build_page.py): if app.js failed to
+    // load, applyBright() throws, and the page should still show with HTML defaults.
+    snprintf(init, sizeof(init), "<script>document.documentElement.classList.remove('ld');applyBright(%d);applyContrast(%d);applyCooling(%d);applySparking(%d);applyBlend(%d);applyTheme(%d);applyEffect(%d);</script>",
              (int)uiBright, (int)uiContrast, (int)uiCooling, (int)uiSparking,
-             (int)uiBlend, (int)uiTheme);
+             (int)uiBlend, (int)uiTheme, (int)uiFx);
     server.sendContent(init);
     server.sendContent("");
 }
+
+// The CSS/JS bundles are gzipped at build time. Every browser the UI targets
+// sends Accept-Encoding: gzip, so there is no plaintext copy to keep in flash.
+// PAGE names each as /app.*?v=<its content hash>; only that exact URL may be
+// cached for good. Any other ?v= (a page from before an OTA) gets the current
+// bytes uncached, so they are never stored under an old version's key.
+static void sendGzAsset(const char *type, const char *ver, const uint8_t *gz, size_t len) {
+    const bool current = server.arg("v") == ver;
+    server.sendHeader("Cache-Control", current ? "public, max-age=31536000, immutable" : "no-cache");
+    server.sendHeader("Content-Encoding", "gzip");
+    server.sendHeader("X-Content-Type-Options", "nosniff");
+    server.send_P(200, type, reinterpret_cast<PGM_P>(gz), len);
+}
+
+static void handleAppCss() { sendGzAsset("text/css", UI_CSS_VER, APP_CSS_GZ, sizeof(APP_CSS_GZ)); }
+static void handleAppJs()  { sendGzAsset("application/javascript", UI_JS_VER, APP_JS_GZ, sizeof(APP_JS_GZ)); }
 
 static void handleSetB() {
     if (!isWebRequest()) return;
@@ -112,12 +135,13 @@ static void handleSetCo()    { applySimpleParam(COOLING_MIN,  COOLING_MAX,    ui
 static void handleSetSp()    { applySimpleParam(SPARKING_MIN, SPARKING_MAX,   uiSparking); }
 static void handleSetBl()    { applySimpleParam(BLEND_MIN,    BLEND_MAX,      uiBlend); }
 static void handleSetTheme() { applySimpleParam(0,            THEME_COUNT-1,  uiTheme,    buildHeatPalette); }
+static void handleSetFx()    { applySimpleParam(0,            FX_COUNT-1,     uiFx); }
 
 static void handleReset() {
     if (!isWebRequest()) return;
     uiBright = BRIGHT_DEFAULT; uiContrast = CONTRAST_DEFAULT;
     uiCooling = COOLING_DEFAULT; uiSparking = SPARKING_DEFAULT;
-    uiBlend = BLEND_DEFAULT; uiTheme = THEME_DEFAULT;
+    uiBlend = BLEND_DEFAULT; uiTheme = THEME_DEFAULT; uiFx = FX_DEFAULT;
     buildHeatPalette(); recalcCooling();
     markDirty();
     updatePowerCalc(); sendVal();
@@ -173,7 +197,7 @@ static void handleDebug() {
              "{\"uptime_s\":%lu,\"free_heap\":%u,\"min_heap\":%u,"
              "\"led_stack_free\":%lu,\"task_count\":%u,"
              "\"rssi_dbm\":%d,\"ssid\":\"%s\",\"ip\":\"%s\","
-             "\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"bl\":%d,\"th\":%d,"
+             "\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"bl\":%d,\"th\":%d,\"fx\":%d,"
              "\"bright_raw\":%d,\"power_mw\":%lu,\"upd\":%d,"
              "\"version\":\"" FIRMWARE_VERSION "\"}",
              (unsigned long)(millis() / 1000),
@@ -183,7 +207,7 @@ static void handleDebug() {
              (unsigned)uxTaskGetNumberOfTasks(),
              (int)WiFi.RSSI(), ssid.c_str(), ip.c_str(),
              (int)uiBright, (int)uiContrast, (int)uiCooling,
-             (int)uiSparking, (int)uiBlend, (int)uiTheme,
+             (int)uiSparking, (int)uiBlend, (int)uiTheme, (int)uiFx,
              (int)appliedRaw, (unsigned long)currentPowerMw,
              updatePending ? 1 : 0);
     server.send(200, "application/json", j);
@@ -254,6 +278,8 @@ static void handleState() {
 
 void registerBasicHandlers() {
     server.on("/",          handleRoot);
+    server.on("/app.css",   handleAppCss);
+    server.on("/app.js",    handleAppJs);
     server.on("/state",     handleState);
     server.on("/setb",      handleSetB);
     server.on("/setc",      handleSetC);
@@ -261,6 +287,7 @@ void registerBasicHandlers() {
     server.on("/setsp",     handleSetSp);
     server.on("/setbl",     handleSetBl);
     server.on("/settheme",  handleSetTheme);
+    server.on("/setfx",     handleSetFx);
     server.on("/reset",     handleReset);
     server.on("/info",      handleInfo);
     server.on("/debug",     handleDebug);

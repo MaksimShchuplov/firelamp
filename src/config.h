@@ -33,6 +33,11 @@
 #define BRIGHT_GAMMA        2.2f    // perceptual curve on the slider
 #define BRIGHT_FLOOR        4       // min stable raw PWM on WS2812B
 #define BRIGHT_DITHER_ON    16      // enable BINARY_DITHER above this raw value
+// FastLED's brightness scale at power-up. main.cpp starts appliedRaw at the same
+// value and setup() applies it, so applyBrightness() (which acts only when the
+// wanted raw value differs from appliedRaw) also works for a saved brightness
+// of 0. Before this, a lamp saved at 0 booted at FastLED's default scale of 255.
+#define BRIGHT_RAW_BOOT     0
 
 // ---- UI parameter ranges ---------------------------------------------------
 // Single source of truth for the HTTP handlers, the MQTT callback, and the NVS
@@ -55,6 +60,100 @@
 
 // ---- Themes / presets ------------------------------------------------------
 #define THEME_COUNT             4       // Fire / Ember / Plasma / Ice
+
+// ---- Effects ------------------------------------------------------------------
+#define FX_FIRE                 0
+#define FX_LAVA                 1
+#define FX_AURORA               2
+#define FX_FIREFLIES            3
+#define FX_COUNT                4
+#define FX_DEFAULT              FX_FIRE
+
+// ---- Lava lamp (lava.cpp, lava_math.h) ----------------------------------------
+// Metaballs on the cylinder: each blob's field is r²/d², the wax surface sits
+// where the summed field crosses ~1, and blobs merge where their fields add.
+#define LAVA_BLOBS              6
+// Column pitch / row pitch. Columns are ~20 mm apart around the 125 mm tube;
+// the row spacing depends on how the strip was wound. Lower this if blobs look
+// tall and thin on the lamp, raise it if they look squat. 1.6 (the first
+// estimate) gave visibly upright ovals on the real lamp; 1.3 corrects that.
+// Also shapes firefly halos and drift, so they stay round too.
+#define LAVA_ASPECT             1.3f
+#define LAVA_R_MIN              2.4f    // blob radius range, in rows (was 3.0-4.6: read as too big on the lamp)
+#define LAVA_R_MAX              3.6f
+#define LAVA_SPEED_MIN          0.12f   // rad/s of the rise-and-sink cycle: one full cycle takes 21-52 s
+#define LAVA_SPEED_MAX          0.30f
+#define LAVA_DRIFT_MAX          0.25f   // sideways drift, columns/s
+#define LAVA_BREATHE_RATE       0.7f    // rad/s of the slow radius swell
+#define LAVA_BREATHE_DEPTH      0.08f   // ±8 % radius swell
+#define LAVA_POOL_H             2.6f    // bottom pool field = (H/(y+1+wobble))²: surface about 1.5 rows up
+#define LAVA_EDGE_LO            0.8f    // field where the wax edge starts...
+#define LAVA_EDGE_HI            1.2f    // ...and where it is solid wax
+#define LAVA_CORE_LO            2.0f    // field where the hotter core tint starts...
+#define LAVA_CORE_HI            6.0f    // ...and where it peaks
+#define LAVA_CORE_MIX           0.75f   // peak share of the core colour in the wax
+#define LAVA_RIM_SHADE          0.55f   // wax brightness at its edge, rising to full by LAVA_CORE_LO: reads as volume
+#define LAVA_BG_LEVEL           40      // liquid brightness at the base, /255 of the theme's dark tone
+#define LAVA_BLEND              48      // nblend per frame: smooths motion and cross-fades effect switches
+#define LAVA_DT_MAX             0.1f    // s; caps a frame step so a long pause resumes instead of jumping
+// heatRamp() inputs for the liquid, wax and core tones. Kept off the 0x40
+// multiples, where heatRamp has its deliberate seams (ARCHITECTURE.md), so the
+// lava has no dark rings; independent of contrast, which only shapes the fire.
+#define LAVA_T_BG               0x30
+#define LAVA_T_WAX              0x68
+#define LAVA_T_CORE             0x84
+
+// ---- Fireflies (fireflies.cpp, firefly_math.h) -------------------------------
+// Glowing points wander around the tube and flash: a quick rise, a slower
+// fade, then a pause at a faint ember glow (FLY_EMBER), each on its own
+// rhythm, over a dim night meadow.
+#define FLY_COUNT               48
+#define FLY_SPEED_MIN           0.6f    // rows/s
+#define FLY_SPEED_MAX           1.6f
+#define FLY_TURN                2.2f    // rad/s: how quickly a heading wanders
+#define FLY_Y_MIN               1.5f    // rows: keep clear of the base...
+#define FLY_Y_MAX               37.5f   // ...and of the top edge
+#define FLY_PERIOD_MIN          2.2f    // s: one flash cycle
+#define FLY_PERIOD_MAX          4.5f
+#define FLY_FLASH_MIN           1.4f    // s: lit part of the cycle
+#define FLY_FLASH_MAX           2.6f
+#define FLY_RISE                0.25f   // share of the flash spent brightening
+#define FLY_FLASH_MAX_SHARE     0.9f    // a flash never exceeds this share of its cycle, so the ember pause always happens
+#define FLY_EMBER               0.22f   // faint glow left between flashes, so a fly never fully vanishes
+#define FLY_HALO                1.7f    // rows: glow radius (half brightness)
+#define FLY_REACH               4       // rows/cols scanned around each fly; the halo is negligible beyond
+#define FLY_BLEND               96      // nblend per frame: flashes are quick, keep them crisp
+
+// ---- Aurora (aurora.cpp, aurora_math.h) ---------------------------------------
+// Curtains of light hang above a waving lower hem and fade upward into rays.
+// Waves travel around the tube in whole periods, so the strip join is seamless.
+#define AURORA_HEM_Y            7.0f    // mean height of the curtain's lower hem, rows from the base
+#define AURORA_HEM_AMP          3.5f    // how far the hem swings up and down
+#define AURORA_HEM_SOFT         1.6f    // rows: how fast light dies below the hem
+#define AURORA_RAY_LEN          24.0f   // rows: how far the curtain fades upward (1/e)
+#define AURORA_FRINGE           0.8f    // rows: width of the tinted fringe at the hem
+#define AURORA_GAP_LO           0.28f   // curtain density below this is open sky...
+#define AURORA_GAP_HI           0.72f   // ...and above this is full curtain
+#define AURORA_RAY_DEPTH        0.30f   // per-column shimmer depth of the vertical rays
+#define AURORA_PULSE_DEPTH      0.15f   // slow overall breathing of the display
+// Light gain before clipping. At 1.0 the display averaged 19/255 per pixel and
+// 4.6 % of full white, which read as minimum brightness on the lamp.
+#define AURORA_GAIN             2.0f
+// Motion. The first version drifted with 17-48 s periods; on the lamp that read
+// as frozen light (0.5 s frame change 6.9/255 against the lava lamp's 15).
+#define AURORA_SPEED            3.2f    // multiplier on every wave's angular speed
+#define AURORA_RAY_RATE_MIN     2.0f    // rad/s: per-column ray shimmer
+#define AURORA_RAY_RATE_MAX     4.5f
+// Surges: a brightening band sweeps round the curtains, as on an active aurora.
+#define AURORA_SURGE_PERIOD     6.0f    // s between surges
+#define AURORA_SURGE_TRAVEL     20.0f   // columns a surge travels (one full turn)
+#define AURORA_SURGE_W          2.5f    // columns: half-width of the bright band
+#define AURORA_SURGE_GAIN       0.9f    // peak extra light, ×(1 + gain)
+#define AURORA_STARS            14      // faint twinkling stars in the open sky
+#define AURORA_STAR_MIN_Y       6       // stars only above this row
+#define AURORA_STAR_LEVEL       26      // star peak brightness, /255
+#define AURORA_BLEND            40      // nblend per frame
+#define AURORA_DT_MAX           0.1f    // s; caps a frame step after a pause
 #define PRESET_NAME_MAX_LEN     15
 // Parameter count lives in params.cpp (PARAM_COUNT) — derived from the PARAMS[] registry.
 
@@ -63,7 +162,6 @@
 #define WIFI_PORTAL_TIMEOUT_S   120     // portal auto-closes; fire still runs
 #define WIFI_RETRY_MS           15000
 #define HTTP_TIMEOUT_MS         15000   // per-request timeout for the release lookup and version.json (firmware stream: OTA_DOWNLOAD_TIMEOUT_MS); the fallback URLs' redirect alone took ~11 s in Nov 2026
-#define GEMINI_TIMEOUT_MS          25000  // Gemini API response timeout (ESP-side call)
 #define MDNS_NAME               "firelamp"   // → http://firelamp.local
 #define NVS_COMMIT_DELAY_MS     2500    // defer NVS writes to spare flash endurance
 #define NVS_WRITE_MAX_RETRIES   5       // consecutive flush failures before giving up until next change
@@ -94,9 +192,11 @@
 #define VERSION_CACHE_MS        60000   // re-fetch version.json at most once per minute
 #define OTA_CHECK_DELAY_MS      8000    // delay after WiFi connect before background OTA check
 // Uptime after which this firmware counts as good and the crash counter is
-// cleared. Must outlast the first UpdChk TLS fetch (8 s delay + handshake),
+// cleared. Chosen to outlast the first UpdChk TLS fetch (8 s delay + handshake),
 // the first MQTT connect and the first HTTP handlers — a crash in any of those
 // used to go uncounted because markBootSuccess() ran at the end of setup().
+// It is plain uptime, not "WiFi up" time: if the WiFi join takes most of this
+// window, the counter is cleared before those paths have run.
 #define BOOT_STABLE_MS          90000
 #define UPDCHK_STACK_BYTES      12288   // autoUpdateCheck: TLS handshake + HTTPClient needs ~10 KB stack
 #define OTA_CHECK_RETRY_MAX_MS  1800000 // back-off ceiling for the boot-time version check (8 s → 32 s → 128 s → 512 s → 30 min)

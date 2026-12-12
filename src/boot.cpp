@@ -3,11 +3,27 @@
 #include <Update.h>
 #include <esp_system.h>
 #include <esp_ota_ops.h>
+#include <FastLED.h>
 #include "globals.h"
 
+// WS2812B latches its last frame. Before the chip is parked in deep sleep (or
+// handed to the bootloader) the strip must be dark, or the frame of the last
+// crash keeps all 800 LEDs lit until the power is cut. setup() has not
+// initialised the driver yet when this runs, and never continues past it.
+static void blankStripBeforeParking() {
+    FastLED.addLeds<WS2812B, LED_PIN, LED_COLOR_ORDER>(leds, NUM_LEDS);
+    FastLED.clear(true);
+    delay(BLANK_SETTLE_MS);   // let the black frame clock out before a restart or sleep can cut it
+}
+
 // Counts consecutive hard crashes (panic / watchdog). On the third crash
-// rolls back to the previous OTA firmware partition. Normal power-ons and
-// OTA-triggered restarts are ignored.
+// rolls back to the previous OTA firmware partition, once: NVS "rolledto" holds
+// the flash address of the slot that was restored, and stays set until that
+// image proves stable. If the image running now IS that slot and crashes three
+// times, the lamp halts instead of flipping back to the image that just failed.
+// Tagging the slot (not a bare flag) matters: an older image that never clears
+// the tag must not block a rollback after a later update into the other slot.
+// Normal power-ons and OTA-triggered restarts are ignored.
 void safeBootCheck() {
     esp_reset_reason_t r = esp_reset_reason();
     if (r != ESP_RST_PANIC && r != ESP_RST_INT_WDT &&
@@ -19,16 +35,27 @@ void safeBootCheck() {
     bootCrashCount = crashes;
     if (crashes >= 3) {
         LOG_ERROR("boot loop detected — rolling back firmware");
-        p.end();
-        // Do NOT reset the counter here. If rollback or ESP.restart() never happen
-        // (flash error, no slot), the counter stays >= 3 so the next power-on crash
-        // also halts immediately rather than silently looping.
-        // The rolled-back firmware (or a manually re-flashed image) will call
-        // markBootSuccess() on a clean boot, which resets the counter to 0.
-        if (Update.canRollBack() && Update.rollBack()) {
+        const esp_partition_t *running = esp_ota_get_running_partition();
+        const esp_partition_t *other   = esp_ota_get_next_update_partition(NULL);   // where rollBack() goes
+        const bool alreadyRolledBack = running && p.getUInt("rolledto", 0) == running->address;
+        blankStripBeforeParking();
+        if (!alreadyRolledBack && other && Update.canRollBack() && Update.rollBack()) {
+            // The restored image gets a fresh three-crash budget. Leaving the
+            // counter at 3 made its very first crash count as the fourth and
+            // flip straight back to the bad image.
+            p.putUInt("crashes", 0);
+            p.putUInt("rolledto", other->address);
+            p.end();
             ESP.restart();
         }
-        LOG_ERROR("rollback failed or unavailable — halting. Reflash via USB.");
+        p.end();
+        // The halt paths write nothing, so NVS still holds the earlier count (2):
+        // the next counted crash makes it 3 again and halts again rather than
+        // silently looping. A manually re-flashed image calls markBootSuccess()
+        // on a clean boot, which clears the counter and the tag.
+        // Two literals, not a ?: — LOG_ERROR pastes its format onto a string literal.
+        if (alreadyRolledBack) LOG_ERROR("restored firmware also crashes — halting. Reflash via USB.");
+        else                   LOG_ERROR("rollback failed or unavailable — halting. Reflash via USB.");
         esp_deep_sleep_start();
     } else {
         LOG_WARN("crash %lu/3 — incrementing counter", (unsigned long)crashes);
@@ -45,6 +72,7 @@ void markBootSuccess() {
     Preferences p;
     p.begin("boot", false);
     p.putUInt("crashes", 0);
+    p.putUInt("rolledto", 0);   // a slot address is never 0
     p.end();
     esp_ota_mark_app_valid_cancel_rollback();
     LOG_INFO("firmware marked as valid (OTA rollback cancelled)");

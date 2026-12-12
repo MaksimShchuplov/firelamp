@@ -203,11 +203,16 @@ function loadUI(options) {
     console,
     document: dom.document,
     navigator: { language: opt.lang === 'ru' ? 'ru-RU' : 'en-US', vibrate: ms => { vibrations.push(ms); return true; } },
-    localStorage: {
-      getItem: k => (store.has(k) ? store.get(k) : null),
-      setItem: (k, v) => store.set(k, String(v)),
-      removeItem: k => store.delete(k),
-    },
+    // opt.storageThrows: every access throws, as in Safari with all cookies blocked.
+    localStorage: opt.storageThrows
+      ? { getItem() { throw new DOMException('denied', 'SecurityError'); },
+          setItem() { throw new DOMException('denied', 'SecurityError'); },
+          removeItem() { throw new DOMException('denied', 'SecurityError'); } }
+      : {
+          getItem: k => (store.has(k) ? store.get(k) : null),
+          setItem: (k, v) => store.set(k, String(v)),
+          removeItem: k => store.delete(k),
+        },
     location: { reload: () => reloads.push(clock.now), href: '/' },
     alert: m => alerts.push(m),
     URL: { createObjectURL: () => 'blob:stub', revokeObjectURL() {} },
@@ -220,11 +225,11 @@ function loadUI(options) {
   sandbox.window = sandbox;
   const ctx = vm.createContext(sandbox);
 
-  // opt.bundle: run one pre-built script (the minified blob that ships) instead
+  // opt.bundle: run one pre-built script (the bundle that ships) instead
   // of the individual sources. Mutations target source text, so they do not
   // apply to a bundle.
   if (opt.bundle !== undefined) {
-    vm.runInContext(opt.bundle, ctx, { filename: 'bundle.min.js' });
+    vm.runInContext(opt.bundle, ctx, { filename: 'app.js' });
     return makeApi();
   }
 
@@ -247,6 +252,11 @@ function loadUI(options) {
   function makeApi() {
   const ui = {
     ctx,
+    // Top-level let/const live in the context's global lexical scope, not on ctx,
+    // so script globals are read by evaluating their name inside the context.
+    scope: new Proxy({}, {
+      get: (_, k) => (typeof k === 'string' && /^[A-Za-z_$][\w$]*$/.test(k) ? vm.runInContext(k, ctx) : undefined),
+    }),
     clock,
     dom,
     el: id => dom.document.getElementById(id),
@@ -286,7 +296,7 @@ function loadUI(options) {
     flush,
     setHidden(h) { dom.document.hidden = h; dom.document.dispatch('visibilitychange'); return flush(); },
     /** Full current state object as the lamp would return it. */
-    state(over) { return Object.assign({ b: 100, c: 50, co: 46, sp: 26, w: 12.3, bl: 50, th: 0, upd: 0 }, over || {}); },
+    state(over) { return Object.assign({ b: 100, c: 50, co: 46, sp: 26, w: 12.3, bl: 50, th: 0, fx: 0, upd: 0 }, over || {}); },
   };
   return ui;
   }

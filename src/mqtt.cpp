@@ -18,13 +18,14 @@ static String mqU;
 static String mqP;
 static String mqT = "firelamp";
 static unsigned long lastReconnectAttempt = 0;
+static unsigned long backoff = MQTT_RECONNECT_MIN_MS;   // grows while the broker stays unreachable
 
 void mqttPublishState() {
     if (!mqttClient.connected() || mqT.length() == 0) return;
     char j[128];
-    snprintf(j, sizeof(j), "{\"state\":\"%s\",\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"bl\":%d,\"th\":%d}",
+    snprintf(j, sizeof(j), "{\"state\":\"%s\",\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"bl\":%d,\"th\":%d,\"fx\":%d}",
              uiBright > 0 ? "ON" : "OFF",
-             (int)uiBright, (int)uiContrast, (int)uiCooling, (int)uiSparking, (int)uiBlend, (int)uiTheme);
+             (int)uiBright, (int)uiContrast, (int)uiCooling, (int)uiSparking, (int)uiBlend, (int)uiTheme, (int)uiFx);
     String topic = mqT + "/state";
     // Retained so an HA restart repopulates the entity immediately instead of
     // leaving it "unknown" until the next command. Safe only because the LWT in
@@ -40,6 +41,10 @@ void mqttPublishState() {
 }
 
 void initMqtt() {
+    // A new or corrected config deserves an immediate attempt, not whatever
+    // back-off the previous one had climbed to (up to MQTT_RECONNECT_MAX_MS).
+    backoff = MQTT_RECONNECT_MIN_MS;
+    lastReconnectAttempt = millis() - MQTT_RECONNECT_MIN_MS;
     Preferences p;
     p.begin("mqtt", true);
     mqIp = p.getString("ip", "");
@@ -56,10 +61,11 @@ void initMqtt() {
         // 15 s). The TCP connect itself is bounded separately in serviceMqtt()
         // via the explicit-timeout WiFiClient::connect overload.
         mqttClient.setSocketTimeout(5);
-        // /surprise blocks Core 1 — and therefore mqttClient.loop(), the only
-        // PINGREQ source — for up to GEMINI_TIMEOUT_MS. PubSubClient's 15 s
-        // default would let the broker drop the session at 1.5x = 22.5 s and
-        // discard any firelamp/set command still in the socket buffer.
+        // A slow update check (fallback URLs: up to HTTP_TIMEOUT_MS per hop)
+        // blocks Core 1 — and therefore mqttClient.loop(), the only PINGREQ
+        // source. PubSubClient's 15 s default would let the broker drop the
+        // session at 1.5x = 22.5 s and discard any firelamp/set command still
+        // in the socket buffer.
         mqttClient.setKeepAlive(60);
         mqttClient.setServer(mqIp.c_str(), mqPt);
         mqttClient.setCallback([](char* topic, byte* payload, unsigned int length) {
@@ -76,7 +82,6 @@ void initMqtt() {
             // send 50.5 — and truncate through the (int) cast below.
             bool hadB     = doc["b"].is<int>() || doc["b"].is<float>();
             bool hadState = doc.containsKey("state");
-            static uint8_t last_b = BRIGHT_DEFAULT;
 
             // Brightness is the registry's autoJson=false parameter: it goes
             // through the ON/OFF state machine and setBright()'s gamma path here,
@@ -85,9 +90,9 @@ void initMqtt() {
                 hadB, hadState,
                 hadState ? (const char *)doc["state"] : nullptr,
                 hadB ? (int)doc["b"] : 0,
-                (uint8_t)uiBright.load(std::memory_order_relaxed), last_b);
+                (uint8_t)uiBright.load(std::memory_order_relaxed), lastOnBright);
+            lastOnBright = bd.last_b;
             if (bd.bright >= 0) setBright(bd.bright);
-            last_b = bd.last_b;
 
             bool changed = (hadB || hadState);
             changed |= applyJsonParams(doc);   // c/co/sp/bl/th + their side-effects
@@ -164,7 +169,6 @@ void serviceMqtt() {
     if (mqIp.length() == 0 || WiFi.status() != WL_CONNECTED) return;
     
     if (!mqttClient.connected()) {
-        static unsigned long backoff = MQTT_RECONNECT_MIN_MS;
         if (millis() - lastReconnectAttempt < backoff) return;
         char clientId[24];
         deviceUid(clientId, sizeof(clientId));
@@ -176,7 +180,8 @@ void serviceMqtt() {
         // lamp drops without a clean DISCONNECT (power cut), so HA stops showing
         // a dead lamp as on. Paired with the retained state publish — retaining
         // state without this would pin an unplugged lamp to its last brightness.
-        bool connected = espClient.connect(mqIp.c_str(), mqPt, MQTT_CONNECT_TIMEOUT_MS)
+        const bool tcpUp = espClient.connect(mqIp.c_str(), mqPt, MQTT_CONNECT_TIMEOUT_MS);
+        bool connected = tcpUp
                       && mqttClient.connect(
                              clientId,
                              mqU.length() > 0 ? mqU.c_str() : nullptr,
@@ -197,7 +202,8 @@ void serviceMqtt() {
             mqttPublishState();
         } else {
             backoff = min(backoff * 2, (unsigned long)MQTT_RECONNECT_MAX_MS);
-            LOG_WARN("MQTT connect failed, rc=%d — next try in %lu ms", mqttClient.state(), backoff);
+            if (tcpUp) LOG_WARN("MQTT broker refused, rc=%d — next try in %lu ms", mqttClient.state(), backoff);
+            else       LOG_WARN("MQTT TCP connect failed — next try in %lu ms", backoff);
         }
     } else {
         mqttClient.loop();

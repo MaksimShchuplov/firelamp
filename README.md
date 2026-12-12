@@ -3,7 +3,7 @@
 [![Build](https://github.com/MaksimShchuplov/firelamp/actions/workflows/build.yml/badge.svg)](https://github.com/MaksimShchuplov/firelamp/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/MaksimShchuplov/firelamp?label=latest)](https://github.com/MaksimShchuplov/firelamp/releases/latest)
 
-800-LED WS2812B fire lamp on an ESP32-S3. Browser UI served from the chip, OTA updates straight from GitHub Releases, Home Assistant over MQTT, and Gemini AI effects. No cloud middleman, no app, no compiled-in credentials.
+800-LED WS2812B fire lamp on an ESP32-S3. Browser UI served from the chip, OTA updates straight from GitHub Releases, and Home Assistant over MQTT. No cloud middleman, no app, no compiled-in credentials.
 
 ---
 
@@ -13,22 +13,22 @@
 
 **Firmware CD pipeline.** Every push to `main` compiles the firmware, runs the test suite, generates `version.json` (git SHA + MD5 + build number), and publishes a tagged GitHub Release. The ESP polls the latest release on boot, compares build numbers, and flashes in-place — the same blue/green pattern you'd use in a cloud deployment, implemented in 4 KB of flash.
 
-**Rollback on crash.** A crash counter in a separate NVS namespace increments on every hard reset (panic, watchdog). Three consecutive crashes trigger `Update.rollBack()` before the app starts. The counter resets only after the network stack is up and the LED task is running — meaning a firmware update that boots but fails to initialize rolls back automatically.
+**Rollback on crash.** A crash counter in a separate NVS namespace increments on every hard reset (panic, watchdog). Three consecutive crashes trigger `Update.rollBack()` before the app starts. The counter resets only once the firmware has stayed up for 90 s (`BOOT_STABLE_MS`), so a firmware update that boots but crashes soon after rolls back automatically. The rollback happens once: if the restored image also crash-loops, the lamp halts rather than flipping back and forth.
 
-**Zero secrets in the binary.** Wi-Fi credentials are stored by the ESP32 Wi-Fi driver (survives every OTA update). API keys and MQTT passwords live in NVS namespaces, set at runtime via the web UI. `strings firmware.bin` returns nothing sensitive.
+**Zero secrets in the binary.** Wi-Fi credentials are stored by the ESP32 Wi-Fi driver (survives every OTA update). The MQTT password lives in an NVS namespace, set at runtime via the web UI. `strings firmware.bin` returns nothing sensitive.
 
-**The build system tests itself.** `build_page.py` minifies and inlines all CSS and JS into a PROGMEM C++ raw-string literal. The test suite covers the minifier edge cases (backslash sequences that would corrupt regex group references, UTF-8 safe truncation, sentinel injection into the raw-string delimiter). `-Werror` on the firmware, pinned library versions, SHA-pinned GitHub Actions.
+**The build system tests itself.** `build_page.py` gzips the CSS and JS byte for byte (no minifier, so the build cannot change what the code means) into PROGMEM arrays served as long-cached `/app.css` and `/app.js`, and a test decompresses them from the generated header and compares them with the sources. `-Werror` on the firmware, pinned library versions, SHA-pinned GitHub Actions.
 
 ---
 
 ## Features
 
 - Realistic fire simulation — stochastic per-pixel cooling, upward convection, wind gusts, temporal blending
-- Four color themes: Fire, Ember, Plasma, Ice
+- Four effects: a fire simulation, a lava lamp (wax blobs that rise, merge and sink), an aurora (northern-light curtains under faint stars) and fireflies (glowing points that wander and flash)
+- Four color themes: Fire, Ember, Plasma, Ice — applied to both effects
 - Responsive web UI served directly from the ESP32 — no CDN, no internet required
-- **PWA** — installable on iOS and Android home screen; works offline (cached UI, offline banner)
+- **Home-screen app** — installable on iOS and Android home screen (web app manifest); an offline banner appears when the lamp stops answering
 - **MQTT** — pub/sub compatible with Home Assistant and any MQTT broker
-- **Surprise Me** — Gemini 2.5 Flash generates a unique named effect on demand (~2 s response)
 - Eight saveable presets with names
 - OTA updates from GitHub Releases — one tap; LED strip shows a download progress bar
 - Automatic rollback on three consecutive crashes
@@ -100,9 +100,9 @@ Open `http://firelamp.local` (or the IP shown in the serial monitor).
 | Cooling | 20–150 | Heat dissipation rate — lower = taller flames |
 | Sparking | 0–255 | Ignition rate at the base |
 | Blend | 0–255 | Temporal smoothing — lower = frozen glow |
+| Effect | Flames / Lava lamp / Aurora / Fireflies | The non-fire effects use brightness and theme; the flame sliders hide |
 | Theme | Fire / Ember / Plasma / Ice | Color palette |
 | Presets | 8 slots | Tap to load · Long-press to save or delete · Export/Import as JSON |
-| Surprise Me | — | Gemini AI effect — requires a key set in Settings |
 
 All parameters persist to flash automatically.
 
@@ -127,6 +127,7 @@ The lamp subscribes to **`<prefix>/set`** and publishes to **`<prefix>/state`** 
 | `sp` | 0–255 | Sparking |
 | `bl` | 0–255 | Blend |
 | `th` | 0–3 | Theme |
+| `fx` | 0–3 | Effect: 0 flames, 1 lava lamp, 2 aurora, 3 fireflies |
 
 **Manual `configuration.yaml` example** (only needed if MQTT Discovery is disabled in HA):
 
@@ -171,7 +172,7 @@ The file travels only over local Wi-Fi — no TLS to GitHub required.
 
 ## Architecture
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the dual-core task split, shared-state concurrency model (double-buffered palette, atomic parameter updates), OTA flow, PWA service worker strategy, and NVS partition layout.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the dual-core task split, shared-state concurrency model (double-buffered palette, atomic parameter updates), OTA flow, and NVS partition layout.
 
 [ROADMAP.md](ROADMAP.md) records deferred work, open questions, and — worth reading before changing how the lamp looks — ideas that were considered and turned down.
 

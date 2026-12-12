@@ -70,6 +70,28 @@ inline Rgb8 heatRamp(uint8_t theme, uint8_t t192) {
     }
 }
 
+// Upward convection: a cell takes ~3/5 of the cell below it and ~2/5 of the one
+// under that, in Q8 fixed point (154/256 + 102/256 = 1 exactly, so a uniform
+// field stays uniform and the sum cannot overflow 16 bits).
+inline uint8_t convectHeat(uint8_t below, uint8_t twoBelow) {
+    return (uint8_t)(((uint16_t)below * 154 + (uint16_t)twoBelow * 102) >> 8);
+}
+
+// Per-row cooling: each row draws from [lo, hi) around the Cooling setting.
+// hi - lo >= COOLING_VARIANCE > 0 for every setting, so a modulo by it is safe.
+struct CoolBand { uint8_t lo, hi; };
+inline CoolBand coolBand(uint8_t cooling) {
+    const uint8_t lo = (cooling > COOLING_VARIANCE) ? cooling - COOLING_VARIANCE : 0;
+    const uint8_t hi = (uint8_t)((int)cooling + COOLING_VARIANCE > 255 ? 255 : (int)cooling + COOLING_VARIANCE);
+    return {lo, hi};
+}
+
+// A row's cooling ceiling for one draw from its band: scaled down by ROWS so the
+// per-frame loss stays small, plus a floor so even the lowest setting still cools.
+inline uint8_t coolMaxFor(uint32_t draw) {
+    return (uint8_t)((draw * COOLING_ROW_SCALE) / ROWS + COOLING_ROW_BIAS);
+}
+
 // Perceptual brightness curve. Pure, so either core may call it; appliedRaw is
 // written only by Core 0, so Core-1 callers derive the value instead of reading
 // that atomic.

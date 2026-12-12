@@ -90,9 +90,9 @@ jobs:
           # Tag names embed a UTC timestamp, so a lexicographic sort is chronological
           # and does not depend on tag type the way --sort=-creatordate does.
           PREV_TAG=$(git tag --list 'build-*' | sort -r | sed -n '1p')
-          # `|| true`: an empty commit range makes git log output nothing, and under
-          # `bash -e` a non-zero status here kills the step before the `-z` fallback
-          # below can run. Same for a tag that is missing locally.
+          # `|| true`: `git log` exits 0 on an empty range, but fails if PREV_TAG is
+          # missing locally (not fetched); under `bash -e` that would kill the step
+          # before the `-z` fallback below can run.
           if [ -n "$PREV_TAG" ]; then
             CHANGELOG=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" || true)
           else

@@ -42,6 +42,11 @@ extern std::atomic<uint8_t>  uiCooling;
 extern std::atomic<uint8_t>  uiSparking;
 extern std::atomic<uint8_t>  uiBlend;
 extern std::atomic<uint8_t>  uiTheme;
+extern std::atomic<uint8_t>  uiFx;       // 0 .. FX_COUNT-1: FX_FIRE, FX_LAVA, FX_AURORA, FX_FIREFLIES
+// The brightness an MQTT / Home Assistant "ON" restores: the last non-zero
+// brightness from any source (web, MQTT, preset, Reset), kept in NVS as
+// "bright_on" so it survives a reboot. Core 1 only, hence not atomic.
+extern uint8_t               lastOnBright;
 extern std::atomic<uint8_t>  appliedRaw;
 extern std::atomic<uint32_t> currentPowerMw;  // milliwatts
 extern std::atomic<bool>     updatePending;
@@ -59,7 +64,14 @@ extern std::atomic<uint32_t> wifiRetryAt;
 // Marks NVS dirty and resets the debounce timer. Call from Core 1 only.
 // prefsTouch is stored first (relaxed), then prefsDirty with release ordering so
 // serviceNetwork()'s acquire load of prefsDirty guarantees a consistent timestamp.
-inline void markDirty() { prefsTouch.store(millis(), std::memory_order_relaxed); prefsDirty.store(true, std::memory_order_release); }
+// Every parameter change (web, MQTT, preset, Reset) ends here, so this is also
+// where a non-zero brightness becomes the MQTT "ON" restore point at once.
+inline void markDirty() {
+    const uint8_t b = uiBright.load(std::memory_order_relaxed);
+    if (b > 0) lastOnBright = b;
+    prefsTouch.store(millis(), std::memory_order_relaxed);
+    prefsDirty.store(true, std::memory_order_release);
+}
 extern std::atomic<uint32_t> lastPowerCalc;  // written Core 0 (fireEffect) + Core 1 (handlers)
 extern std::atomic<bool>     isBooting;      // true while WiFi is connecting
 extern std::atomic<bool>     isUpdating;     // true while OTA firmware is streaming to flash
@@ -95,6 +107,9 @@ void setBright(int v);
 void recalcCooling();
 void updatePowerCalc();
 void fireEffect();
+void lavaEffect();   // lava.cpp — Core 0 only, called from fireEffect()
+void auroraEffect(); // aurora.cpp — Core 0 only, called from fireEffect()
+void firefliesEffect(); // fireflies.cpp — Core 0 only, called from fireEffect()
 void updateWind();
 // Drives the strip dark and waits for LEDTask to push it. Call before any
 // self-restart: WS2812B latches its last frame, so restarting while the OTA bar

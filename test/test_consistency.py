@@ -2,7 +2,7 @@
 Cross-file consistency tests: config.h is the single source of truth for
 parameter ranges/defaults, but the UI mirrors them in four places
 (index.html slider attrs, state.js clamps, sliders.js vibration bounds,
-globals.js DD description buckets). These tests catch the drift that
+lang.js SLIDER_DESC description buckets). These tests catch the drift that
 one-file edits inevitably produce — e.g. the historical cooling 45/46,
 sparking 36/26 mismatch between index.html and config.h.
 
@@ -18,6 +18,7 @@ _HTML     = (_ROOT / "ui" / "index.html").read_text(encoding="utf-8")
 _STATE    = (_ROOT / "ui" / "js" / "state.js").read_text(encoding="utf-8")
 _SLIDERS  = (_ROOT / "ui" / "js" / "sliders.js").read_text(encoding="utf-8")
 _GLOBALS  = (_ROOT / "ui" / "js" / "globals.js").read_text(encoding="utf-8")
+_LANG     = (_ROOT / "ui" / "js" / "lang.js").read_text(encoding="utf-8")
 _PARAMS   = (_ROOT / "src" / "params.cpp").read_text(encoding="utf-8")
 _PRESETS  = (_ROOT / "ui" / "js" / "presets.js").read_text(encoding="utf-8")
 
@@ -60,60 +61,73 @@ def test_html_slider_ranges_match_config():
 
 
 # ===========================================================================
-# state.js ps(lo,hi,...) clamps vs config.h
+# state.js applySlider(lo, hi, ...) clamps vs config.h
 # ===========================================================================
 
 def test_state_js_clamps_match_config():
-    fns = {"sb": "pb", "sc": "pc", "sco": "pco", "ssp": "psp", "sbl": "pbl"}
+    fns = {"sb": "applyBright", "sc": "applyContrast", "sco": "applyCooling",
+           "ssp": "applySparking", "sbl": "applyBlend"}
     for sid, fn in fns.items():
-        m = re.search(r"function %s\(n\)\{[^}]*?ps\((\d+),(\d+)," % fn, _STATE)
-        assert m, "state.js: %s() does not call ps(lo,hi,...)" % fn
+        m = re.search(r"function %s\(n\) \{[^}]*?applySlider\((\d+), (\d+), \$\('v\w+'\), \$\('%s'\)," % (fn, sid), _STATE)
+        assert m, "state.js: %s() does not call applySlider(lo, hi, ..., $('%s'), n)" % (fn, sid)
         prefix = SLIDER_PARAMS[sid]
         assert int(m.group(1)) == _define(prefix + "_MIN"), "%s lo" % fn
         assert int(m.group(2)) == _define(prefix + "_MAX"), "%s hi" % fn
 
 
 # ===========================================================================
-# sliders.js vib(v,min,max) bounds vs config.h
+# sliders.js bindSlider(..., min, max) vibration bounds vs config.h
 # ===========================================================================
 
 def test_sliders_js_vib_bounds_match_config():
+    # bindSlider passes min/max to vibrateAtEnd(); each slider is bound once.
+    assert "vibrateAtEnd(+slider.value, min, max);" in _bind_slider_body()
     found = set()
-    for m in re.finditer(r"vib\(\+(s\w+)\.value,(\d+),(\d+)\)", _SLIDERS):
+    for m in re.finditer(r"bindSlider\('(s\w+)', apply\w+, '/set\w+', (\d+), (\d+)\);", _SLIDERS):
         sid, lo, hi = m.group(1), int(m.group(2)), int(m.group(3))
         prefix = SLIDER_PARAMS[sid]
-        assert lo == _define(prefix + "_MIN"), "vib %s lo" % sid
-        assert hi == _define(prefix + "_MAX"), "vib %s hi" % sid
+        assert lo == _define(prefix + "_MIN"), "bindSlider %s lo" % sid
+        assert hi == _define(prefix + "_MAX"), "bindSlider %s hi" % sid
+        assert sid not in found, "bindSlider called twice for %s" % sid
         found.add(sid)
-    # Without this the test passes vacuously if the vib() call shape ever changes.
-    assert found == set(SLIDER_PARAMS), "vib() calls found for %r, expected %r" % (found, set(SLIDER_PARAMS))
+    # Without this the test passes vacuously if the bindSlider() call shape ever changes.
+    assert found == set(SLIDER_PARAMS), "bindSlider() calls found for %r, expected %r" % (found, set(SLIDER_PARAMS))
+
+
+def _bind_slider_body():
+    m = re.search(r"^function bindSlider\(id, apply, path, min, max\) \{\n(.*?)^\}", _SLIDERS, re.M | re.S)
+    assert m, "sliders.js: function bindSlider(id, apply, path, min, max) not found"
+    return m.group(1)
 
 
 def test_slider_debounce_captures_value_at_input_time():
-    # Reading s*.value inside the 120 ms setTimeout lets a /state poll that lands
+    # Reading slider.value inside the 120 ms setTimeout lets a /state poll that lands
     # mid-debounce rewrite the input, so the request transmits the polled value
-    # instead of the user's. Each handler must snapshot into a local first.
-    for sid in SLIDER_PARAMS:
-        m = re.search(r"%s\.addEventListener\('input'.*?\n" % sid, _SLIDERS)
-        assert m, "sliders.js: no input handler for %s" % sid
-        h = m.group(0)
-        assert re.search(r"var v=%s\.value;" % sid, h), "%s: value not snapshotted" % sid
-        assert re.search(r"setTimeout\(function\(\)\{xf\('[^']+\?v='\+v\);\}", h), \
-            "%s: debounce still reads the live DOM value" % sid
+    # instead of the user's. The handler must snapshot into a local first.
+    h = _bind_slider_body()
+    snap = h.find("const value = slider.value;")
+    send = h.find("setTimeout(() => csrfFetch(`${path}?v=${value}`), SLIDER_DEBOUNCE_MS)")
+    assert snap >= 0, "bindSlider: value not snapshotted"
+    assert send >= 0, "bindSlider: debounce still reads the live DOM value"
+    assert snap < send, "bindSlider: snapshot must be taken before the debounce is armed"
+    # The debounced send must carry only the snapshot, never slider.value.
+    assert "slider.value" not in h[send:], "bindSlider: debounce reads slider.value"
 
 
 # ===========================================================================
-# globals.js DD description buckets: full coverage, contiguous, EN == RU
+# lang.js SLIDER_DESC description buckets: full coverage, contiguous, EN == RU
 # ===========================================================================
 
 def _dd_buckets():
     out = {}
-    for m in re.finditer(r"(s\w+):\{en:(\[\[.*?\]\]),\s*ru:(\[\[.*?\]\])\}",
-                         _GLOBALS, re.DOTALL):
+    table = re.search(r"^const SLIDER_DESC = \{\n(.*?)^\};", _LANG, re.M | re.S)
+    assert table, "lang.js: const SLIDER_DESC table not found"
+    for m in re.finditer(r"(s\w+): \{\s*en: (\[\[.*?\]\]),\s*ru: (\[\[.*?\]\]),?\s*\}",
+                         table.group(1), re.DOTALL):
         sid = m.group(1)
         out[sid] = {
             lang: [(int(a), int(b))
-                   for a, b in re.findall(r"\[(\d+),(\d+),", m.group(i))]
+                   for a, b in re.findall(r"\[(\d+), (\d+), '", m.group(i))]
             for i, lang in ((2, "en"), (3, "ru"))
         }
     return out
@@ -121,16 +135,16 @@ def _dd_buckets():
 
 def test_dd_buckets_cover_config_ranges():
     dd = _dd_buckets()
-    assert set(dd) == set(SLIDER_PARAMS), "DD sliders != expected set"
+    assert set(dd) == set(SLIDER_PARAMS), "SLIDER_DESC sliders != expected set"
     for sid, langs in dd.items():
         prefix = SLIDER_PARAMS[sid]
         lo, hi = _define(prefix + "_MIN"), _define(prefix + "_MAX")
-        assert langs["en"] == langs["ru"], "DD %s: EN/RU boundaries differ" % sid
+        assert langs["en"] == langs["ru"], "SLIDER_DESC %s: EN/RU boundaries differ" % sid
         b = langs["en"]
-        assert b[0][0] == lo, "DD %s: first bucket starts at %d, want %d" % (sid, b[0][0], lo)
-        assert b[-1][1] == hi, "DD %s: last bucket ends at %d, want %d" % (sid, b[-1][1], hi)
+        assert b[0][0] == lo, "SLIDER_DESC %s: first bucket starts at %d, want %d" % (sid, b[0][0], lo)
+        assert b[-1][1] == hi, "SLIDER_DESC %s: last bucket ends at %d, want %d" % (sid, b[-1][1], hi)
         for (a1, b1), (a2, _) in zip(b, b[1:]):
-            assert a2 == b1 + 1, "DD %s: gap/overlap at %d..%d" % (sid, b1, a2)
+            assert a2 == b1 + 1, "SLIDER_DESC %s: gap/overlap at %d..%d" % (sid, b1, a2)
 
 
 # ===========================================================================
@@ -140,8 +154,9 @@ def test_dd_buckets_cover_config_ranges():
 def test_presets_js_keys_match_registry():
     reg = re.findall(r'\{"(\w+)",', _PARAMS)
     assert reg, "params.cpp: PARAMS[] keys not found"
-    m = re.search(r"\[((?:'\w+',?)+)\]\.forEach", _PRESETS)
+    m = re.search(r"const PRESET_KEYS = \[([^\]]*)\];", _PRESETS)
     assert m, "presets.js: import key list not found"
+    assert "for (const key of PRESET_KEYS)" in _PRESETS, "presets.js: import does not use PRESET_KEYS"
     js = re.findall(r"'(\w+)'", m.group(1))
     assert js == [k for k in reg if k != "b"] or js == reg, \
         "presets.js keys %r != params.cpp registry %r" % (js, reg)
@@ -152,9 +167,11 @@ def test_button_counts_match_config():
     assert themes == set(range(_define("THEME_COUNT"))), "theme buttons vs THEME_COUNT"
     presets = {int(n) for n in re.findall(r"id=pr(\d+)", _HTML)}
     assert presets == set(range(_define("PRESET_COUNT"))), "preset buttons vs PRESET_COUNT"
-    m = re.search(r"pr\.slot>(\d+)", _PRESETS)
-    assert m and int(m.group(1)) == _define("PRESET_COUNT") - 1, \
-        "presets.js import slot bound vs PRESET_COUNT"
+    m = re.search(r"^const PRESET_COUNT = (\d+);", _PRESETS, re.M)
+    assert m and int(m.group(1)) == _define("PRESET_COUNT"), "presets.js PRESET_COUNT vs config.h"
+    assert "pr.slot > PRESET_COUNT - 1" in _PRESETS, "presets.js import slot bound vs PRESET_COUNT"
+    m = re.search(r"^const THEME_COUNT = (\d+);", _GLOBALS, re.M)
+    assert m and int(m.group(1)) == _define("THEME_COUNT"), "globals.js THEME_COUNT vs config.h"
 
 
 # ===========================================================================
@@ -175,7 +192,7 @@ def test_mqtt_discovery_onoff_matches_callback():
 
 
 # ===========================================================================
-# PRESET_NAME_MAX_LEN is mirrored as a bare literal in the JS clamps and was
+# PRESET_NAME_MAX_LEN is mirrored as PRESET_NAME_MAX in presets.js clampName() and was
 # additionally mirrored as index.html's maxlength — which counts UTF-16 units
 # while the firmware counts codepoints. Pin both the number and the algorithm
 # shape, and assert maxlength stays off.
@@ -183,16 +200,17 @@ def test_mqtt_discovery_onoff_matches_callback():
 
 def test_preset_name_len_mirrors_config():
     n = _define("PRESET_NAME_MAX_LEN")
-    _AI = (_ROOT / "ui" / "js" / "ai.js").read_text(encoding="utf-8")
-    _TESTUI = (_ROOT / "test" / "test_ui.js").read_text(encoding="utf-8")
-    for label, src in (("presets.js", _PRESETS), ("ai.js", _AI), ("test_ui.js", _TESTUI)):
-        m = re.search(r"Array\.from\(.*?\)\.slice\(0,\s*(\d+)\)", src)
-        assert m, "%s: no codepoint clamp found" % label
-        assert int(m.group(1)) == n, "%s: clamp %s != PRESET_NAME_MAX_LEN %d" % (label, m.group(1), n)
+    m = re.search(r"^const PRESET_NAME_MAX = (\d+);", _PRESETS, re.M)
+    assert m and int(m.group(1)) == n, "presets.js: PRESET_NAME_MAX != PRESET_NAME_MAX_LEN %d" % n
+    assert "Array.from(name).slice(0, PRESET_NAME_MAX).join('')" in _PRESETS, \
+        "presets.js: clampName() no longer clamps by codepoint"
+    # clampName() is defined once and used by both savePreset() and the file import.
+    assert _PRESETS.count("clampName(") == 3, "presets.js: expected clampName() definition + 2 uses"
+    assert len(re.findall(r"\.slice\(0,", _PRESETS)) == 1, "presets.js: a second, unshared name clamp"
     tag = re.search(r"<input id=prename[^>]*>", _HTML)
     assert tag, "index.html: #prename input not found"
     assert "maxlength" not in tag.group(0), \
-        "index.html: maxlength counts UTF-16 units; the clamp belongs in doSave()"
+        "index.html: maxlength counts UTF-16 units; the clamp belongs in clampName()"
 
 
 # ===========================================================================
@@ -215,3 +233,118 @@ def test_boot_rollback_stays_armed():
         "network.cpp: markBootSuccess() must be gated on BOOT_STABLE_MS"
     assert _define("BOOT_STABLE_MS") > _define("OTA_CHECK_DELAY_MS") + 10000, \
         "BOOT_STABLE_MS must outlast the first UpdChk TLS fetch"
+
+
+# ===========================================================================
+# FX_COUNT (config.h) is mirrored by the effect buttons in index.html, the
+# EFFECT_COUNT in globals.js, the button loops in sliders.js / state.js and
+# applyEffect()'s range check.
+# ===========================================================================
+
+def test_effect_count_mirrors_config():
+    n = _define("FX_COUNT")
+    ids = re.findall(r"id=fx(\d+) data-fx=(\d+)", _HTML)
+    assert [int(a) for a, _ in ids] == list(range(n)), "index.html: fx buttons != FX_COUNT %d" % n
+    assert all(a == b for a, b in ids), "index.html: fx id and data-fx disagree"
+    m = re.search(r"^const EFFECT_COUNT = (\d+);", _GLOBALS, re.M)
+    assert m and int(m.group(1)) == n, "globals.js: EFFECT_COUNT != FX_COUNT %d" % n
+    assert "for (let fx = 0; fx < EFFECT_COUNT; fx++)" in _SLIDERS
+    assert "for (let i = 0; i < EFFECT_COUNT; i++) markChoice($(`fx${i}`), i === n);" in _STATE
+    assert "if (!(Number.isInteger(n) && n > 0 && n < EFFECT_COUNT)) n = 0;" in _STATE, \
+        "state.js: applyEffect() accepts a different effect range than FX_COUNT"
+
+
+# ===========================================================================
+# Source-level pins for firmware fixes that no native test can link against
+# (the .cpp files need the Arduino framework).
+# ===========================================================================
+
+def _src(name):
+    return (_ROOT / "src" / name).read_text(encoding="utf-8")
+
+
+def test_every_registry_param_is_exposed_everywhere():
+    # Adding a param to PARAMS[] but forgetting /state, /debug or the MQTT state
+    # (fx was missing from /debug) leaves a field that silently disappears.
+    keys = re.findall(r'^\s*\{"(\w+)",\s*&ui', _PARAMS, re.M)
+    assert len(keys) >= 7, "params.cpp: registry rows not found"
+    handlers, mqtt = _src("handlers.cpp"), _src("mqtt.cpp")
+    for k in keys:
+        field = '\\"%s\\":%%d' % k
+        assert handlers.count(field) >= 2, "handlers.cpp: %s must appear in /state and /debug" % k
+        assert mqtt.count(field) >= 1, "mqtt.cpp: %s missing from the published state" % k
+    flush = re.search(r"bool flushPrefs\(\)\s*\{(.*?)\n\}", handlers, re.S).group(1)
+    written = re.findall(r'putUChar\("(\w+)"', flush)
+    # One NVS value per registry param, plus the MQTT "ON" restore point.
+    assert len(written) == len(keys) + 1 and "bright_on" in written, \
+        "flushPrefs() writes %r, registry has %d params" % (written, len(keys))
+    load = re.search(r"void loadSettings\(\)\s*\{(.*?)\n\}", _src("network.cpp"), re.S).group(1)
+    read = set(re.findall(r'getUChar\("(\w+)"', load))
+    assert set(written) <= read, "saved but never loaded back: %r" % sorted(set(written) - read)
+
+
+def test_mqtt_on_restore_point_is_shared_and_persisted():
+    # A function-local static in the MQTT callback forgot web/preset brightness
+    # and reset to 100 on every boot; the restore point is the global instead.
+    mqtt = _src("mqtt.cpp")
+    assert "static uint8_t last_b" not in mqtt
+    assert "uiBright.load(std::memory_order_relaxed), lastOnBright)" in mqtt
+    assert "lastOnBright = bd.last_b;" in mqtt
+    # markDirty() runs on every parameter change from every source, so a preset
+    # or Reset becomes the restore point at once, not only at the next flush.
+    globals_h = _src("globals.h")
+    mark = re.search(r"inline void markDirty\(\)\s*\{(.*?)\n\}", globals_h, re.S).group(1)
+    assert "if (b > 0) lastOnBright = b;" in mark
+    for f in ("presets.cpp", "handlers.cpp", "fire.cpp", "mqtt.cpp"):
+        assert "markDirty();" in _src(f), "%s: brightness changes must go through markDirty()" % f
+    load = re.search(r"void loadSettings\(\)\s*\{(.*?)\n\}", _src("network.cpp"), re.S).group(1)
+    assert 'getUChar("bright_on", BRIGHT_DEFAULT), 1, BRIGHT_MAX)' in load, "restore point must be 1..BRIGHT_MAX"
+
+
+def test_json_params_accept_floats_like_brightness():
+    # HA renders input_number states as "60.0"; ArduinoJson stores that as a float,
+    # and is<int>() is false for it, so every registry param silently ignored it.
+    params_h = _src("params.h")
+    assert "is<int>() || doc[p.key].is<float>()" in params_h
+    # as<int>() of 1e10 is 0, which would clamp to the minimum instead of the maximum
+    assert "as<float>()" in params_h
+
+
+def test_boot_brightness_state_is_initialised_consistently():
+    # appliedRaw and FastLED's scale must start equal, or a saved brightness of 0
+    # never reaches FastLED.setBrightness() and the lamp boots at scale 255.
+    main = _src("main.cpp")
+    assert re.search(r"appliedRaw\s*\{BRIGHT_RAW_BOOT\}", main)
+    assert "FastLED.setBrightness(BRIGHT_RAW_BOOT)" in main
+    assert re.search(r"#define\s+BRIGHT_RAW_BOOT\s+0\b", _CONFIG)
+
+
+def test_rollback_happens_once_and_the_flag_is_cleared_on_success():
+    boot = _src("boot.cpp")
+    crash = boot[boot.index("void safeBootCheck"):boot.index("void markBootSuccess")]
+    # tagged with the restored slot, not a bare flag: an older image that never clears
+    # the tag must not block a rollback after a later update into the other slot
+    assert 'getUInt("rolledto"' in crash and "!alreadyRolledBack" in crash
+    assert 'putUInt("rolledto", other->address)' in crash
+    assert re.search(r'putUInt\("crashes",\s*0\)', crash), "restored image needs a fresh crash budget"
+    assert "blankStripBeforeParking();" in crash
+    success = boot[boot.index("void markBootSuccess"):]
+    assert 'putUInt("rolledto", 0)' in success
+
+
+def test_preset_import_flag_is_mirrored_in_firmware_and_ui():
+    assert 'hasArg("imp")' in _src("presets.cpp")
+    assert "url += '&imp=1';" in _PRESETS
+
+
+def test_ota_refuses_a_download_without_content_length():
+    ota = _src("ota.cpp")
+    assert "UPDATE_SIZE_UNKNOWN" not in ota
+    assert "fwSize <= 0" in ota
+
+
+def test_mqtt_backoff_is_reset_by_initmqtt():
+    mqtt = _src("mqtt.cpp")
+    init = mqtt[mqtt.index("void initMqtt()"):]
+    assert "backoff = MQTT_RECONNECT_MIN_MS;" in init[:400]
+    assert "static unsigned long backoff" not in mqtt[mqtt.index("void serviceMqtt()"):]

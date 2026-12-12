@@ -6,23 +6,26 @@ These rules exist so AI-assisted edits stay scoped: touch one file, load one fil
 
 | Task | Read |
 |------|------|
-| New HTTP endpoint | The module that owns it (handlers/presets/ota/gemini/mqtt/flash/pwa) |
+| New HTTP endpoint | The module that owns it (handlers/presets/ota/mqtt/flash/pwa) |
 | New constant / limit | `config.h` only |
 | Slider param range | `config.h` only (`*_MIN`/`*_MAX`) — single source for HTTP, MQTT, NVS clamp |
 | Param registry (key/range/default/side-effect) | `params.cpp` (+ `params.h` for `ParamDesc` / `applyJsonParams`) |
 | New shared variable | `globals.h` only |
 | Fire physics / palette | `fire.cpp` only |
+| Lava-lamp effect | `lava.cpp` (+ `lava_math.h` for the math and its tests) |
+| Aurora effect | `aurora.cpp` (+ `aurora_math.h`) |
+| Fireflies effect | `fireflies.cpp` (+ `firefly_math.h`) |
+| Number of effects | `config.h` `FX_COUNT` — mirrored in index.html and `EFFECT_COUNT` in globals.js (checked by test_consistency.py) |
 | Web UI layout / HTML | `ui/index.html` only |
 | Web UI styles / CSS  | `ui/css/<name>.css` only |
 | Web UI logic / JS    | `ui/js/<name>.js` only |
 | Startup / WiFi / mDNS | `network.cpp` only |
 | OTA / version check | `ota.cpp` only |
-| AI Surprise Me | `gemini.cpp` only |
 | Preset CRUD | `presets.cpp` only |
 | MQTT broker / config | `mqtt.cpp` + `ui/js/mqtt.js` |
 | Manual flash recovery (`/flash`) | `flash.cpp` only |
-| PWA manifest / service worker | `pwa.cpp` only |
-| Browser poll / offline detection | `ui/js/poll.js` + `ui/js/state.js` |
+| PWA manifest / icon | `pwa.cpp` only (icon source: `ui/icon.svg` → `ui/icon.png`) |
+| Browser poll / offline detection | `ui/js/poll.js` (+ `ui/js/ui.js` for the banner) |
 | Cross-module signature | `net_helpers.h` + the one relevant `.cpp` |
 
 Never read all files. Never read UI files for C++ changes. `src/page.h` is generated — edit `ui/` sources instead.
@@ -30,15 +33,14 @@ Never read all files. Never read UI files for C++ changes. `src/page.h` is gener
 ## Module ownership — each module registers its own routes
 
 ```
-handlers.cpp  →  registerBasicHandlers()   — root, state, setb/c/co/sp/bl/theme, reset, info, debug, log, resetwifi
+handlers.cpp  →  registerBasicHandlers()   — root, app.css, app.js, state, setb/c/co/sp/bl/theme, reset, info, debug, log, resetwifi
 presets.cpp   →  registerPresetHandlers()  — getpresets, savepreset, loadpreset, deletepreset
 ota.cpp       →  registerOtaHandlers()     — checkupdate, update; plus startAutoUpdateTask()
-gemini.cpp    →  registerGeminiHandlers()  — surprise, setgeminikey, geminikey
 mqtt.cpp      →  registerMqttHandlers()    — setmqtt, getmqtt; plus initMqtt(), serviceMqtt()
 flash.cpp     →  registerFlashHandlers()   — /flash (GET form + POST upload)
-pwa.cpp       →  registerPwaHandlers()     — manifest.json, sw.js
+pwa.cpp       →  registerPwaHandlers()     — manifest.json, icon.png
 network.cpp   →  startNetwork() / serviceNetwork() — no handlers, just wiring
-params.cpp    →  PARAMS[] registry         — one row per UI param: key, atomic, default, range, side-effect; drives presets + MQTT/Gemini JSON apply
+params.cpp    →  PARAMS[] registry         — one row per UI param: key, atomic, default, range, side-effect; drives presets + MQTT JSON apply
 ```
 
 To add a new endpoint: add handler + `server.on()` inside the relevant `registerXxx()`.
@@ -53,7 +55,7 @@ bool   isWebRequest();                             // CSRF guard — call at top
 bool   parseIntArg(const char*, int lo, int hi, int&); // parse + range-check a query param
 String jsonEscape(const String&);                  // escape for JSON string value
 void   sendVal();                                  // send current lamp state as JSON
-bool   flushPrefs();                               // write 6 UI params to NVS
+bool   flushPrefs();                               // write the 7 UI params (b,c,co,sp,bl,th,fx) + bright_on to NVS
 inline void markDirty();                           // in globals.h — mark NVS dirty, reset debounce
 ```
 
@@ -84,7 +86,7 @@ static void handleXxx() {
 }
 ```
 
-CSRF guard exceptions (read-only, no outbound requests): `/state`, `/info`, `/log`, `/getpresets`, `/geminikey`, `/getmqtt`, `/sw.js`, `/manifest.json`.
+CSRF guard exceptions (read-only, no outbound requests): `/` (the page), `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/manifest.json`, `/icon.png`, `/app.css`, `/app.js`, and `GET /flash` (the upload form; the `POST` checks the header).
 `/debug` is NOT an exception — it exposes SSID, heap details, and all tuning params, so it keeps the guard.
 
 ## Code style
@@ -103,16 +105,16 @@ Checklist (in order):
 1. `config.h` — add `FOO_DEFAULT`, range limits as `#define`
 2. `globals.h` — add `extern std::atomic<uint8_t> uiFoo;`
 3. `main.cpp` — add definition `std::atomic<uint8_t> uiFoo{FOO_DEFAULT};`
-4. `params.cpp` — add `PARAMS[]` row `{"fo", &uiFoo, FOO_DEFAULT, FOO_MIN, FOO_MAX, sideEffectOrNullptr, true}` — this alone makes presets, MQTT `firelamp/set`, and Gemini pick it up
+4. `params.cpp` — add `PARAMS[]` row `{"fo", &uiFoo, FOO_DEFAULT, FOO_MIN, FOO_MAX, sideEffectOrNullptr, true}` — this alone makes presets and MQTT `firelamp/set` pick it up
 5. `handlers.cpp` — add `handleSetFoo()` + wire in `registerBasicHandlers()`
 6. `handlers.cpp:flushPrefs()` — add `prefs.putUChar("foo", uiFoo)`
 7. `network.cpp:loadSettings()` — load + clamp from NVS
 8. `handlers.cpp:formatState()` — add field to JSON response
 9. `fire.cpp` — use `uiFoo` in simulation
-10. `ui/js/globals.js` — add DOM ref and debounce timer variable
-11. `ui/js/state.js` — add `pfo(n)` apply function
-12. `ui/js/lang.js` — add label text + `ul()` translations (EN + RU); `ui/js/globals.js` — `DD` description table entry
-13. `ui/js/sliders.js` — add slider event listener
+10. `ui/js/state.js` — add `applyFoo(n)` (one `applySlider(min, max, ...)` call) and a line in `applyState()`
+11. `ui/js/lang.js` — add the label to `TEXT` (EN + RU) and the description buckets to `SLIDER_DESC`
+12. `ui/js/sliders.js` — add one `bindSlider('sfo', applyFoo, '/setfoo', min, max);` call
+13. `ui/js/ui.js` — add the slider id to `describeAllSliders()`
 14. `ui/index.html` — add slider, label, description `<div>`
 15. `ui/css/sliders.css` — add styles if needed
 
@@ -120,11 +122,17 @@ Each step is one file. Read only that file.
 
 ## UI conventions (ui/js/)
 
-- All UI text goes through `ul()` in `lang.js` for EN/RU switching. Add both languages.
-- `xf(url)` — fetch with CSRF header. Use for all mutating calls (sliders, presets, OTA, etc.).
-- `pb/pc/pco/psp/pbl/pth(n)` — apply server value to UI (`state.js`). Add `pfo(n)` for new params.
-- Slider debounce: 120 ms timeout; declare timer variable in `globals.js`, handler in `sliders.js`.
-- `dynDesc('sid', val)` — maps value range to description text from `DD` table in `globals.js`.
+- Style: plain classic scripts sharing one global scope (no modules, no `'use strict'`); `function` for every
+  named function, `const`/`let` (never `var`), every top-level name unique across all files, nothing newer than
+  ES2020, WHY-only comments. Code that runs at load may only use what earlier files (or lines above) declare.
+- All UI text goes through `tr(en, ru)` (`globals.js`). Static labels live in the `TEXT` table in `lang.js`,
+  phrases used by more than one file in `PHRASES`; `applyLanguage()` re-applies them on a switch. Add both languages.
+- `csrfFetch(url, opts)` — fetch with the CSRF header. Use for all mutating calls (sliders, presets, OTA, etc.).
+- `applyBright/applyContrast/applyCooling/applySparking/applyBlend/applyTheme/applyEffect(n)` — apply a server
+  value to the UI (`state.js`). The firmware init script in `handleRoot()` calls them by name.
+- Slider debounce: 120 ms (`SLIDER_DEBOUNCE_MS`), handled per slider inside `bindSlider()` in `sliders.js`.
+- `describeSlider('sid', val)` (`ui.js`) — maps a value to its description text from `SLIDER_DESC` in `lang.js`.
+- `$(id)` looks an element up where it is used; DOM ids are shared with CSS and tests, never rename them.
 - `build_page.py` assembles `ui/` into `src/page.h` at pre-build time. Order is declared in `CSS_FILES` / `JS_FILES` lists in `build_page.py`.
 
 ## Tests — run before every commit
@@ -132,7 +140,7 @@ Each step is one file. Read only that file.
 ```bash
 make test                            # all suites: C++ (Unity), UI JS (node:test), Python (pytest)
 make mutants                         # re-introduce every fixed UI bug + hunted regressions; each must fail the suite (~2.5 min, also in CI)
-node --check ui/js/<changed>.js      # syntax check any edited JS (it ships minified in PROGMEM)
+node --check ui/js/<changed>.js      # syntax check any edited JS (it ships as one gzipped bundle)
 ```
 
 No hardware needed — everything is native and takes <5 s total. If a change
@@ -140,13 +148,13 @@ touches a header-only helper (`text_utils.h`, `ota_utils.h`, `mqtt_state.h`) or 
 formula mirrored in `test/native/test_main.cpp`, update the test in the same commit.
 
 `test/ui/*.test.js` run the REAL `ui/js` scripts (in `JS_FILES` order, plus
-once as the minified blob that ships) against a virtual clock and a hand-driven
+once as the gzipped bundle that ships) against a virtual clock and a hand-driven
 `fetch` — see `test/ui_harness.js`. When you fix a UI bug, add the test that would
 have caught it AND a mutant in `test/ui_mutants.js` that re-introduces the bug.
 `make mutants` also replays `test/ui_mutants_hunt.json` — plausible regressions an
 adversarial hunt produced; a new behaviour must not let any of them survive.
 
 `test/test_consistency.py` cross-checks config.h ranges/defaults against their UI
-mirrors (index.html slider attrs, state.js clamps, sliders.js vib bounds, globals.js
-DD buckets, presets.js import keys vs params.cpp). If it fails after your edit, you
+mirrors (index.html slider attrs, state.js clamps, sliders.js bindSlider bounds, lang.js
+SLIDER_DESC buckets, presets.js import keys vs params.cpp). If it fails after your edit, you
 changed one side of a mirrored value — fix the other side, don't weaken the test.

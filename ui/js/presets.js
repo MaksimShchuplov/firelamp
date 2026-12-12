@@ -1,88 +1,210 @@
-var presets=[{},{},{},{},{},{},{},{}],activePreset=-1;
-function updPresetBtns(){presets.forEach(function(pr,i){var b=document.getElementById('pr'+i);if(pr.name){b.textContent=pr.name;b.classList.add('filled');}else{b.textContent='+';b.classList.remove('filled');}b.classList.toggle('act',i===activePreset);});}
-function clearActive(){activePreset=-1;lastAiName='';document.getElementById('ainame').textContent='';updPresetBtns();}
-function fetchPresets(){fetch('/getpresets').then(r=>r.json()).then(function(d){presets=d;updPresetBtns();}).catch(function(){});}
-function deletePreset(s){xf('/deletepreset?slot='+s).then(function(){if(activePreset===s)activePreset=-1;fetchPresets();}).catch(function(){});}
-function saveSlot(s){
-  pendingSlot=s;
-  var inp=document.getElementById('prename');
-  inp.value=presets[s]&&presets[s].name?presets[s].name:lastAiName||(ru?'Пресет ':'Preset ')+(s+1);
-  inp.placeholder=ru?'Название...':'Name...';
-  document.getElementById('prein').classList.add('show');
-  setTimeout(function(){inp.focus();inp.select();},200);
+const PRESET_COUNT = 8;
+const PRESET_NAME_MAX = 15;
+const PRESET_KEYS = ['b', 'c', 'co', 'sp', 'bl', 'th', 'fx'];
+let presets = Array.from({length: PRESET_COUNT}, () => ({}));
+let activePreset = -1;
+let editingSlot = -1;
+let editSeq = 0;
+// Clamp by codepoint. A maxlength attribute counts UTF-16 units, so it capped at 7 emoji
+// while the firmware stores 15 codepoints, and once editPreset() prefilled an over-length
+// value the field became uneditable. substring() can split an emoji surrogate pair, and
+// encodeURIComponent throws URIError on a lone surrogate, which killed the whole import
+// of a legitimately exported file.
+function clampName(name) {
+  return Array.from(name).slice(0, PRESET_NAME_MAX).join('');
 }
-function doSave(){
-  if(pendingSlot<0)return;
-  // Clamp by codepoint here rather than with maxlength: the attribute counts
-  // UTF-16 units, so it capped at 7 emoji while the firmware stores 15
-  // codepoints — and once saveSlot() prefilled an over-length value the field
-  // became uneditable.
-  var nm=Array.from(document.getElementById('prename').value.trim()).slice(0,15).join('');
-  if(!nm){document.getElementById('prename').focus();return;}
-  document.getElementById('prein').classList.remove('show');
-  var slot=pendingSlot;
-  var ac=new AbortController(),to=setTimeout(function(){ac.abort();pendingSlot=-1;},8000);
-  xf('/savepreset?slot='+slot+'&name='+encodeURIComponent(nm),{signal:ac.signal}).then(function(){clearTimeout(to);activePreset=slot;pendingSlot=-1;fetchPresets();}).catch(function(){clearTimeout(to);pendingSlot=-1;});
+function renderPresets() {
+  presets.forEach((preset, i) => {
+    const btn = $(`pr${i}`);
+    if (preset.name) {
+      btn.textContent = preset.name;
+      btn.classList.add('filled');
+    } else {
+      btn.textContent = '+';
+      btn.classList.remove('filled');
+    }
+    btn.classList.toggle('act', i === activePreset);
+  });
 }
-function cancelSave(){pendingSlot=-1;document.getElementById('prein').classList.remove('show');}
-document.getElementById('presave').onclick=doSave;
-document.getElementById('precancel').onclick=cancelSave;
-document.getElementById('prename').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();doSave();}if(e.key==='Escape')cancelSave();});
-[0,1,2,3,4,5,6,7].forEach(function(s){
-  var b=document.getElementById('pr'+s),pt=null,skipClick=false;
+function clearActivePreset() {
+  activePreset = -1;
+  renderPresets();
+}
+function loadPresets() {
+  fetch('/getpresets').then(r => r.json()).then(data => {
+    presets = data;
+    renderPresets();
+  }).catch(() => {});
+}
+function deletePreset(slot) {
+  csrfFetch(`/deletepreset?slot=${slot}`).then(() => {
+    if (activePreset === slot) activePreset = -1;
+    loadPresets();
+  }).catch(() => {});
+}
+function editPreset(slot) {
+  editingSlot = slot;
+  editSeq++;
+  const input = $('prename');
+  input.value = presets[slot]?.name || `${tr('Preset ', 'Пресет ')}${slot + 1}`;
+  input.placeholder = tr('Name...', 'Название...');
+  $('prein').classList.add('show');
+  setTimeout(() => {
+    input.focus();
+    input.select();
+  }, 200);
+}
+function savePreset() {
+  if (editingSlot < 0) return;
+  const name = clampName($('prename').value.trim());
+  if (!name) {
+    $('prename').focus();
+    return;
+  }
+  $('prein').classList.remove('show');
+  const slot = editingSlot;
+  // editingSlot is shared by every save: release it only if it is still ours, or a
+  // slow answer for slot 1 would cancel slot 2's edit. editSeq tells apart two edits
+  // of the SAME slot (an aborted save, then the user reopens the slot). Every end
+  // state refetches the list, since an aborted request may still have been applied.
+  const seq = editSeq;
+  const release = () => {
+    if (editingSlot === slot && editSeq === seq) editingSlot = -1;
+  };
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => {
+    ctrl.abort();
+    release();
+  }, 8000);
+  csrfFetch(`/savepreset?slot=${slot}&name=${encodeURIComponent(name)}`, {signal: ctrl.signal}).then(() => {
+    clearTimeout(timeout);
+    activePreset = slot;
+    release();
+    loadPresets();
+  }).catch(() => {
+    clearTimeout(timeout);
+    release();
+    loadPresets();
+  });
+}
+function cancelEdit() {
+  editingSlot = -1;
+  $('prein').classList.remove('show');
+}
+function bindPresetButton(slot) {
+  const btn = $(`pr${slot}`);
+  let pressTimer = null;
+  let skipClick = false;
   // No preventDefault here: cancelling the first touchstart of a touch point
   // suppresses panning for the whole gesture, so a swipe starting on the
   // preset grid froze the page. touch-action:manipulation does not affect
   // cancelability. The callout/selection this used to suppress is handled in
   // CSS instead. Dropping it also restores focus-on-mousedown for the keyboard
   // path below.
-  function onStart(e){pt=setTimeout(function(){pt=null;if(navigator.vibrate)navigator.vibrate(40);b.classList.add('shk');setTimeout(function(){b.classList.remove('shk');},250);
-    if(presets[s]&&presets[s].name){
-      showSheet(presets[s].name,ru?'Выберите действие:':'Choose an action:',
-        [{label:ru?'Сохранить в этот слот':'Save to this slot',fn:function(){saveSlot(s);}},
-         {label:ru?'Удалить пресет':'Delete preset',cls:'danger',fn:function(){deletePreset(s);}}]);
-    }else saveSlot(s);
-  },600);}
-  function activate(){if(presets[s]&&presets[s].name){xf('/loadpreset?slot='+s).then(function(r){if(!r.ok)throw new Error('http_'+r.status);return r.json();}).then(function(x){applyState(x);activePreset=s;updPresetBtns();}).catch(function(){fetchPresets();});}else saveSlot(s);}
+  function startPress() {
+    pressTimer = setTimeout(() => {
+      pressTimer = null;
+      buzz(40);
+      btn.classList.add('shk');
+      setTimeout(() => btn.classList.remove('shk'), 250);
+      if (!presets[slot]?.name) {
+        editPreset(slot);
+        return;
+      }
+      showSheet(presets[slot].name, tr('Choose an action:', 'Выберите действие:'), [
+        {label: tr('Save to this slot', 'Сохранить в этот слот'), fn: () => editPreset(slot)},
+        {label: tr('Delete preset', 'Удалить пресет'), cls: 'danger', fn: () => deletePreset(slot)},
+      ]);
+    }, 600);
+  }
+  function cancelPress() {
+    if (!pressTimer) return false;
+    clearTimeout(pressTimer);
+    pressTimer = null;
+    return true;
+  }
+  async function loadOrEdit() {
+    if (!presets[slot]?.name) {
+      editPreset(slot);
+      return;
+    }
+    try {
+      const res = await csrfFetch(`/loadpreset?slot=${slot}`);
+      if (!res.ok) throw new Error(`http_${res.status}`);
+      applyState(await res.json());
+      activePreset = slot;
+      renderPresets();
+    } catch {
+      loadPresets();
+    }
+  }
   // skipClick covers the long-press release too, so the sheet is not shadowed
   // by a load. Keyboard activation dispatches click with no pointer events, so
-  // it falls through and is the only path that reaches activate() directly.
-  function onEnd(e){if(e.cancelable)e.preventDefault();skipClick=true;setTimeout(function(){skipClick=false;},400);if(pt){clearTimeout(pt);pt=null;activate();}}
-  b.addEventListener('click',function(){if(skipClick)return;activate();});
-  b.addEventListener('touchstart',onStart,{passive:true});
-  b.addEventListener('touchend',onEnd,{passive:false});
-  b.addEventListener('touchmove',function(){if(pt){clearTimeout(pt);pt=null;}},{passive:true});
+  // it falls through and is the only path that reaches loadOrEdit() directly.
+  function endPress(e) {
+    if (e.cancelable) e.preventDefault();
+    skipClick = true;
+    setTimeout(() => { skipClick = false; }, 400);
+    if (cancelPress()) loadOrEdit();
+  }
+  btn.addEventListener('click', () => {
+    if (!skipClick) loadOrEdit();
+  });
+  btn.addEventListener('touchstart', startPress, {passive: true});
+  btn.addEventListener('touchend', endPress, {passive: false});
+  btn.addEventListener('touchmove', cancelPress, {passive: true});
   // touchstart is passive now, so the browser may take the gesture over (scroll,
   // system gesture) and end it with touchcancel instead of touchend.
-  b.addEventListener('touchcancel',function(){if(pt){clearTimeout(pt);pt=null;}},{passive:true});
-  b.addEventListener('mousedown',onStart);
-  b.addEventListener('mouseup',onEnd);
-  b.addEventListener('mouseleave',function(){if(pt){clearTimeout(pt);pt=null;}});
+  btn.addEventListener('touchcancel', cancelPress, {passive: true});
+  btn.addEventListener('mousedown', startPress);
+  btn.addEventListener('mouseup', endPress);
+  btn.addEventListener('mouseleave', cancelPress);
+}
+$('presave').onclick = savePreset;
+$('precancel').onclick = cancelEdit;
+$('prename').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    savePreset();
+  }
+  if (e.key === 'Escape') cancelEdit();
 });
-document.getElementById('prexp').onclick=function(){
-  fetch('/getpresets').then(r=>r.json()).then(function(d){
-    var a=document.createElement('a');
-    a.href=URL.createObjectURL(new Blob([JSON.stringify(d,null,1)],{type:'application/json'}));
-    a.download='firelamp-presets.json';a.click();setTimeout(function(){URL.revokeObjectURL(a.href);},2000);
-  }).catch(function(){});
+for (let slot = 0; slot < PRESET_COUNT; slot++) bindPresetButton(slot);
+$('prexp').onclick = () => {
+  fetch('/getpresets').then(r => r.json()).then(data => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'}));
+    link.download = 'firelamp-presets.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+  }).catch(() => {});
 };
-document.getElementById('primp').onclick=function(){document.getElementById('prfile').click();};
-document.getElementById('prfile').addEventListener('change',function(){
-  var f=this.files[0];this.value='';
-  if(!f)return;
-  f.text().then(function(t){
-    var d=JSON.parse(t);if(!Array.isArray(d))throw 0;
-    var q=Promise.resolve();
-    d.forEach(function(pr){
-      if(!pr||typeof pr.slot!=='number'||pr.slot<0||pr.slot>7||!pr.name)return;
-      // Truncate by codepoints, not UTF-16 units: substring(0,15) can split an
-      // emoji surrogate pair, and encodeURIComponent throws URIError on lone
-      // surrogates — which killed the whole import of a legitimately exported file.
-      var u='/savepreset?slot='+pr.slot+'&name='+encodeURIComponent(Array.from(String(pr.name)).slice(0,15).join(''));
-      ['b','c','co','sp','bl','th'].forEach(function(k){if(typeof pr[k]==='number')u+='&'+k+'='+pr[k];});
-      q=q.then(function(){return xf(u).catch(function(){});});
-    });
-    q.then(fetchPresets,fetchPresets);
-  }).catch(function(){alert(ru?'Неверный файл пресетов':'Invalid presets file');});
+$('primp').onclick = () => {
+  $('prfile').click();
+};
+$('prfile').addEventListener('change', async () => {
+  const input = $('prfile');
+  const file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const list = JSON.parse(await file.text());
+    if (!Array.isArray(list)) throw new Error('not a list');
+    let queue = Promise.resolve();
+    for (const pr of list) {
+      if (!pr || typeof pr.slot !== 'number' || pr.slot < 0 || pr.slot > PRESET_COUNT - 1 || !pr.name) continue;
+      // Same rule as savePreset(): a blank name is no name (it would show as a filled
+      // slot with an empty label).
+      const name = String(pr.name).trim();
+      if (!name) continue;
+      let url = `/savepreset?slot=${pr.slot}&name=${encodeURIComponent(clampName(name))}`;
+      for (const key of PRESET_KEYS) if (typeof pr[key] === 'number') url += `&${key}=${pr[key]}`;
+      url += '&imp=1';   // keys missing from the file mean "default", not "whatever is live now"
+      queue = queue.then(() => csrfFetch(url).catch(() => {}));
+    }
+    queue.then(loadPresets, loadPresets);
+  } catch {
+    alert(tr('Invalid presets file', 'Неверный файл пресетов'));
+  }
 });
-fetchPresets();
+loadPresets();
