@@ -6,7 +6,7 @@
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { EMPTY_SLOTS, FILLED, boot, moveSlider, sheetButton } = require('../ui_helpers.js');
+const { loadUI, EMPTY_SLOTS, FILLED, boot, moveSlider, sheetButton } = require('../ui_helpers.js');
 
 const CSRF = 'firelamp';
 const isShown = (ui, id) => ui.el(id).classList.contains('show');
@@ -91,6 +91,64 @@ describe('preset buttons reflect the slot list', () => {
     assert.equal(ui.callsTo('/getpresets').length, before + 1, 'slot list re-fetched');
     await ui.respond(ui.last('/getpresets'), EMPTY_SLOTS);
     assert.equal(ui.el('pr0').textContent, '+', 'stale name replaced');
+  });
+});
+
+// ===========================================================================
+// A list that never loaded shows '+' everywhere, so Save would overwrite a preset
+// the lamp holds. The first /getpresets fails here; nothing answers it.
+describe('a slot list that failed to load', () => {
+  async function bootListFailed() {
+    const ui = loadUI();
+    await ui.flush();
+    await ui.fail(ui.last('/getpresets'));
+    await ui.respond(ui.last('/state'), ui.state());
+    return ui;
+  }
+
+  test('the next answered /state poll fetches the list again, and a tap then loads the preset', async () => {
+    const ui = await bootListFailed();
+    assert.equal(ui.callsTo('/getpresets').length, 2, 'retried after the poll that answered');
+    await ui.respond(ui.last('/getpresets'), FILLED);
+    assert.equal(ui.el('pr0').textContent, 'Cozy');
+    await ui.advance(15000);                                // three more polls
+    for (const c of ui.pending('/state')) await ui.respond(c, ui.state());
+    assert.equal(ui.callsTo('/getpresets').length, 2, 'no refetch once loaded');
+    await tapSlot(ui, 0);
+    assert.equal(ui.callsTo('/loadpreset').length, 1);
+    assert.equal(isShown(ui, 'prein'), false);
+  });
+
+  test('a tap before the list has loaded refetches it instead of opening the name box', async () => {
+    const ui = await bootListFailed();
+    await ui.fail(ui.last('/getpresets'));                   // the retry fails too
+    await tapSlot(ui, 0);
+    assert.equal(isShown(ui, 'prein'), false, 'no Save editor over a slot that may be filled');
+    assert.equal(ui.callsTo('/getpresets').length, 3, 'the tap refetched the list');
+    assert.equal(ui.callsTo('/savepreset').length, 0);
+    ui.el('presave').click();
+    await ui.flush();
+    assert.equal(ui.callsTo('/savepreset').length, 0, 'Save does nothing without an open edit');
+  });
+
+  test('a long press before the list has loaded refetches it instead of opening the name box', async () => {
+    const ui = await bootListFailed();
+    await ui.fail(ui.last('/getpresets'));
+    await longPress(ui, 0);
+    assert.equal(isShown(ui, 'prein'), false);
+    assert.equal(ui.callsTo('/getpresets').length, 3);
+  });
+
+  test('a request already in flight is not duplicated by the poll retry', async () => {
+    const ui = loadUI();
+    await ui.flush();
+    await ui.respond(ui.last('/state'), ui.state());       // the poll answers before the list
+    assert.equal(ui.callsTo('/getpresets').length, 1, 'boot request still in flight');
+    await ui.advance(8000);                                 // it times out
+    for (const c of ui.pending('/state')) await ui.respond(c, ui.state());
+    await ui.advance(5000);
+    for (const c of ui.pending('/state')) await ui.respond(c, ui.state());
+    assert.equal(ui.callsTo('/getpresets').length, 2, 'retried once the hung request was aborted');
   });
 });
 

@@ -32,10 +32,7 @@ void buildHeatPalette() {
     const uint8_t next  = (activePal.load() & 1) ^ 1;
     const float   power = palettePower(contrast);   // hoisted: one powf per entry, not two
     for (int i = 0; i < 256; i++) {
-        const float    n    = paletteNorm(power, i);
-        const uint16_t m    = (uint16_t)(n * 255.0f);
-        const uint8_t  t192 = (uint8_t)((m * 191) / 255);
-        const Rgb8     c    = heatRamp(theme, t192);
+        const Rgb8 c = heatRamp(theme, paletteT192(power, i));
         heatPalette[next][i] = CRGB(c.r, c.g, c.b);
     }
     // seq_cst store + the acquire loads in fireEffect() form the release/acquire
@@ -112,16 +109,22 @@ void updatePowerCalc() {
 }
 
 void fireEffect() {
+    // Core 0 only. Reset by every frame the fire does not draw; see effectiveBlend().
+    static uint16_t fireFrames = 0;
+
     // Checked first: a pending self-restart must win over every other render
     // mode so the strip is dark before the reset, whatever else is in flight.
     if (isBlanking.load(std::memory_order_relaxed)) {
+        fireFrames = 0;
         FastLED.clear();
         return;
     }
 
     if (isBooting.load(std::memory_order_relaxed)) {
         // Simple LED progress bar filling from bottom to top while WiFi connects
-        CRGB color = heatPalette[activePal.load(std::memory_order_acquire) & 1][BOOT_BAR_PALETTE_IDX];
+        fireFrames = 0;
+        const Rgb8 c = heatRamp(uiTheme.load(std::memory_order_relaxed), BOOT_BAR_T192);
+        CRGB color(c.r, c.g, c.b);
         color.fadeLightBy(beatsin8(BOOT_BAR_PULSE_BPM, 0, BOOT_BAR_PULSE_DEPTH));
         int t = millis() / BOOT_ROW_ADVANCE_MS;
         int rowsToFill = (t >= ROWS) ? ROWS : t;
@@ -140,15 +143,19 @@ void fireEffect() {
     if (isUpdating.load(std::memory_order_relaxed)) {
         const uint8_t pct    = otaProgress.load(std::memory_order_relaxed);
         const uint8_t filled = (uint8_t)(((uint32_t)pct * ROWS) / 100);
-        const CRGB   *pal    = heatPalette[activePal.load(std::memory_order_acquire) & 1];
+        const uint8_t theme  = uiTheme.load(std::memory_order_relaxed);
+        const Rgb8    f      = heatRamp(theme, OTA_BAR_FILL_T192);
+        const Rgb8    t      = heatRamp(theme, OTA_BAR_TIP_T192);
+        const CRGB    fill(f.r, f.g, f.b);
+        fireFrames = 0;
         FastLED.clear();
         for (int y = 0; y < filled; y++) {
             const int base = (ROWS - 1 - y) * COLUMNS;
-            for (int x = 0; x < COLUMNS; x++) leds[base + x] = pal[OTA_BAR_FILL_IDX];
+            for (int x = 0; x < COLUMNS; x++) leds[base + x] = fill;
         }
         if (filled < ROWS) {
             const int base = (ROWS - 1 - filled) * COLUMNS;
-            CRGB tip = pal[OTA_BAR_TIP_IDX];
+            CRGB tip(t.r, t.g, t.b);
             tip.fadeLightBy(beatsin8(OTA_TIP_PULSE_BPM, 0, OTA_TIP_PULSE_DEPTH));
             for (int x = 0; x < COLUMNS; x++) leds[base + x] = tip;
         }
@@ -163,6 +170,7 @@ void fireEffect() {
     // every renderer nblends into leds[], which cross-fades the switch.
     const uint8_t fx = uiFx.load(std::memory_order_relaxed);
     if (fx != FX_FIRE) {
+        fireFrames = 0;
         if      (fx == FX_AURORA)    auroraEffect();
         else if (fx == FX_FIREFLIES) firefliesEffect();
         else                         lavaEffect();
@@ -210,7 +218,8 @@ void fireEffect() {
     // 4. Render with temporal blend.
     // Snapshot activePal once — a mid-frame flip must not split palette reads.
     const CRGB    *pal   = heatPalette[activePal.load(std::memory_order_acquire) & 1];
-    const uint8_t  blend = uiBlend.load(std::memory_order_relaxed);
+    const uint8_t  blend = effectiveBlend(uiBlend.load(std::memory_order_relaxed), fireFrames);
+    if (fireFrames < FIRE_WARMUP_FRAMES) fireFrames++;
     for (int y = 0; y < ROWS; y++) {
         const uint16_t base = (uint16_t)(ROWS - 1 - y) * COLUMNS;
         for (int x = 0; x < COLUMNS; x++)
@@ -222,7 +231,7 @@ void fireEffect() {
 }
 
 // WS2812B latches its last received frame, so ESP.restart() while the OTA bar is
-// lit leaves all 800 LEDs near white-hot (pal[200] is (255,255,84)) for the whole
+// lit leaves all 800 LEDs near white-hot (Fire fill is (255,255,84)) for the whole
 // bootloader window — a current peak at the exact moment the ESP re-initialises.
 // On a PSU sized below that draw the rail collapses, the ESP browns out, and the
 // still-latched frame makes it repeat: a self-sustaining reset loop that only a

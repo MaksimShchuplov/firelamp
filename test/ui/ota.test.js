@@ -6,7 +6,7 @@
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { boot, sheetButton, checkAndInstall } = require('../ui_helpers.js');
+const { boot, offline, sheetButton, checkAndInstall } = require('../ui_helpers.js');
 
 // From the /update 200 to the first /info probe: onUpdateAccepted's 5 s delay + one 3 s interval.
 const FIRST_PROBE_MS = 8000;
@@ -72,6 +72,46 @@ describe('update check button', () => {
     await ui.respond(ui.last('/checkupdate'), { error: 'fetch_failed' });
     assert.equal(chk.textContent, 'Check failed');
     assert.equal(chk.disabled, false);
+  });
+
+  // The firmware fetches from GitHub inside /checkupdate and serves nothing else
+  // meanwhile; polls left running would fail 3x and raise "Lamp not responding".
+  test('a slow check pauses polling, so no offline banner appears, and polling resumes after it', async () => {
+    const ui = await boot();
+    await ui.advance(4900);                               // just before an interval poll
+    ui.el('chk').click();
+    const polls = ui.callsTo('/state').length;
+    await ui.advance(19000);
+    assert.equal(ui.callsTo('/state').length, polls, 'no poll while the check is in flight');
+    assert.equal(offline(ui), false, 'no false offline banner');
+    await ui.respond(ui.last('/checkupdate'), { current: 'aaa', latest: 'aaa', update_available: false });
+    await ui.advance(5000);
+    assert.equal(ui.callsTo('/state').length, polls + 1, 'polling resumed');
+  });
+
+  test('polling resumes after a failed or dropped check too', async () => {
+    for (const end of [ui => ui.respond(ui.last('/checkupdate'), { error: 'fetch_failed' }, 503),
+                       ui => ui.fail(ui.last('/checkupdate'))]) {
+      const ui = await boot();
+      ui.el('chk').click();
+      await end(ui);
+      const polls = ui.callsTo('/state').length;
+      await ui.advance(5000);
+      assert.equal(ui.callsTo('/state').length, polls + 1);
+    }
+  });
+
+  test('a check that never answers gives up after 60 s and polling resumes', async () => {
+    const ui = await boot();
+    ui.el('chk').click();
+    await ui.advance(59900);
+    assert.equal(ui.el('chk').textContent, 'Checking...');
+    await ui.advance(100);
+    assert.equal(ui.el('chk').textContent, 'Network error');
+    assert.equal(ui.el('chk').disabled, false);
+    const polls = ui.callsTo('/state').length;
+    await ui.advance(5000);
+    assert.equal(ui.callsTo('/state').length, polls + 1);
   });
 
   test('a dropped /checkupdate request leaves the button enabled so the user can retry', async () => {
@@ -172,15 +212,87 @@ describe('OTA reboot watch', () => {
     assert.equal(ui.el('chk').textContent, 'Refresh page');
   });
 
-  test('success needs uptime strictly below 120 s: a lamp at exactly 120 s is not a fresh boot', async () => {
+  // Uptime is the only evidence left when the check recorded no current version.
+  test('with no start version, success needs uptime strictly below 120 s: 120 s is not a fresh boot', async () => {
     const ui = await boot();
-    await acceptedOTA(ui);
+    await checkAndInstall(ui, '', 'bbb');
+    await ui.respond(ui.last('/update'), 'Update starting...');
     await unreachable(ui);
     await answer(ui, { uptime_s: 120, version: 'bbb' });
     assert.notEqual(ui.el('vinfo').textContent, 'Updated to bbb');
     assert.equal(ui.el('vinfo').textContent, 'Lamp rebooting...');
     await answer(ui, { uptime_s: 119, version: 'bbb' });
     assert.equal(ui.el('vinfo').textContent, 'Updated to bbb');
+  });
+
+  test('the old version answering after the reboot, even freshly booted, is a failed flash', async () => {
+    const ui = await boot();
+    await acceptedOTA(ui);
+    await unreachable(ui);
+    for (let i = 0; i < 4; i++) await answer(ui, { uptime_s: 10 + 3 * i, version: 'aaa' });
+    assert.equal(ui.el('vinfo').textContent, 'Lamp rebooting...');
+    await answer(ui, { uptime_s: 22, version: 'aaa' });
+    assert.equal(ui.el('vinfo').textContent, 'Update failed. Refresh the page to try again.');
+    assert.equal(ui.reloads.length, 0);
+  });
+
+  // iOS suspends a locked or backgrounded page: no timer runs, then each overdue
+  // one fires once on return. The page never sees the lamp offline.
+  function suspend(ui, ms) {
+    ui.clock.now += ms;
+    for (const t of ui.clock.timers.values()) if (t.due < ui.clock.now) t.due = ui.clock.now;
+  }
+
+  test('a page suspended through the whole reboot reports success when it finds the new version', async () => {
+    const ui = await boot();
+    await acceptedOTA(ui);
+    await ui.advance(5000);                                        // watchReboot armed, no probe yet
+    suspend(ui, 80000);
+    await answer(ui, { uptime_s: 30, version: 'bbb' });
+    assert.equal(ui.el('vinfo').textContent, 'Updated to bbb');
+    await ui.advance(2000);
+    assert.equal(ui.reloads.length, 1);
+  });
+
+  test('the new version is success even when the page returns after it has been up for minutes', async () => {
+    const ui = await boot();
+    await acceptedOTA(ui);
+    await unreachable(ui);                                         // download under way
+    suspend(ui, 240000);
+    await answer(ui, { uptime_s: 190, version: 'bbb' });
+    assert.equal(ui.el('vinfo').textContent, 'Updated to bbb');
+    await ui.advance(2000);
+    assert.equal(ui.reloads.length, 1);
+  });
+
+  // A dispatched CI run of the commit the lamp runs keeps the SHA but gets a new build_n.
+  test('a rebuild of the same commit is success when build_n changed', async () => {
+    const ui = await boot();
+    await checkAndInstall(ui, 'abc1234', 'abc1234', { current_build_n: 5, latest_build_n: 6 });
+    await ui.respond(ui.last('/update'), 'Update starting...');
+    await unreachable(ui);
+    await answer(ui, { uptime_s: 12, version: 'abc1234', build_n: 6 });
+    assert.equal(ui.el('vinfo').textContent, 'Updated to abc1234');
+    await ui.advance(2000);
+    assert.equal(ui.reloads.length, 1);
+  });
+
+  test('the same commit with the same build_n after the reboot is still a failed flash', async () => {
+    const ui = await boot();
+    await checkAndInstall(ui, 'abc1234', 'abc1234', { current_build_n: 5, latest_build_n: 6 });
+    await ui.respond(ui.last('/update'), 'Update starting...');
+    await unreachable(ui);
+    for (let i = 0; i < 5; i++) await answer(ui, { uptime_s: 12 + 3 * i, version: 'abc1234', build_n: 5 });
+    assert.equal(ui.el('vinfo').textContent, 'Update failed. Refresh the page to try again.');
+  });
+
+  test('a check without current_build_n (older firmware) leaves the version alone to decide', async () => {
+    const ui = await boot();
+    await checkAndInstall(ui, 'abc1234', 'abc1234');
+    await ui.respond(ui.last('/update'), 'Update starting...');
+    await unreachable(ui);
+    for (let i = 0; i < 5; i++) await answer(ui, { uptime_s: 12 + 3 * i, version: 'abc1234', build_n: 6 });
+    assert.equal(ui.el('vinfo').textContent, 'Update failed. Refresh the page to try again.');
   });
 
   test('after a failed OTA, /info probing stops and /state polling takes over', async () => {

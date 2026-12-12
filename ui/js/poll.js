@@ -44,6 +44,7 @@ async function poll() {
     clearTimeout(timeout);
     pollFails = 0;
     hideOffline();
+    retryPresets();
     const sliderMoved = lastSliderInput !== inputAtStart || Date.now() - lastSliderInput < SLIDER_QUIET_MS;
     if (seq < pollSeq || sliderMoved) return;
     applyState(s, true);

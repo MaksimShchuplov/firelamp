@@ -812,16 +812,16 @@
   "id": "lang-mqtt/mq-unlock-delay-skipped-on-error",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "else report(tr('Error', 'Ошибка'), '#f87171');",
-  "replace": "else {\n      note.textContent = tr('Error', 'Ошибка');\n      note.style.color = '#f87171';\n    }",
+  "find": "      report(tr('Error', 'Ошибка'), '#f87171');",
+  "replace": "      note.textContent = tr('Error', 'Ошибка');\n      note.style.color = '#f87171';",
   "why": "A server-side rejection leaves the button permanently disabled."
  },
  {
   "id": "lang-mqtt/mq-ok-inverted",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "if (x.ok) report(",
-  "replace": "if (!x.ok) report(",
+  "find": "if (x.ok) {",
+  "replace": "if (!x.ok) {",
   "why": "A successful save shows 'Error' and a failed one shows 'Saved ✓'."
  },
  {
@@ -836,8 +836,8 @@
   "id": "lang-mqtt/mq-pw-wrong-field",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "p: field('p')",
-  "replace": "p: field('u')",
+  "find": "p: $('mqp').value",
+  "replace": "p: $('mqu').value",
   "why": "The username is saved as the password, so broker authentication fails."
  },
  {

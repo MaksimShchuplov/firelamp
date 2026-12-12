@@ -163,6 +163,21 @@ describe('focused sliders (state.js)', () => {
     assert.equal(val(ui, 'sb'), '70', 'focused brightness must not jump back');
     assert.equal(val(ui, 'sc'), '80', 'unfocused contrast still follows the lamp');
   });
+
+  // Chrome and Firefox keep a range input focused after release; the guard must not
+  // hide a change made elsewhere (MQTT OFF, another phone) until the user clicks away.
+  test('a slider left focused follows the lamp again once 10 s pass without input', async () => {
+    const ui = await boot();
+    await ui.advance(2000);
+    ui.el('sb').focus();
+    await moveSlider(ui, 'sb', 50);                         // t = 2 s
+    await nextPoll(ui, { b: 0, w: 0.4 });                   // poll at 5 s: 3 s after the input
+    await nextPoll(ui, { b: 0, w: 0.4 });                   // poll at 10 s: 8 s after
+    assert.equal(val(ui, 'sb'), '50', 'within the hold the focused slider is left alone');
+    await nextPoll(ui, { b: 0, w: 0.4 });                   // poll at 15 s: 13 s after
+    assert.equal(val(ui, 'sb'), '0', 'MQTT OFF shows on the slider');
+    assert.equal(ui.el('vb').textContent, 0);
+  });
 });
 
 // ===========================================================================
@@ -203,10 +218,12 @@ describe('update badge (state.js)', () => {
     assert.equal(ui.el('vinfo').textContent, 'Current: aaa → GitHub: bbb');
   });
 
-  test('a poll during a check adds no badge, so the version line is not left amber', async () => {
+  // Polls are paused during a check, but a direct response (here Reset) still applies.
+  test('a state answer during a check adds no badge, so the version line is not left amber', async () => {
     const ui = await boot();
     ui.el('chk').click();                                 // check in flight, button disabled
-    await nextPoll(ui, { upd: 1 });
+    ui.el('rst').click();
+    await ui.respond(ui.last('/reset'), ui.state({ upd: 1 }));
     assert.equal(ui.el('vinfo').textContent, '', 'no badge while checking');
     await ui.respond(ui.last('/checkupdate'), { current: 'aaa', latest: 'bbb', update_available: true });
     assert.equal(ui.el('vinfo').textContent, 'Current: aaa → GitHub: bbb');

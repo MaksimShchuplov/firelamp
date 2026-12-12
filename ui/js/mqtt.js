@@ -2,7 +2,8 @@ let mqttLoaded = false;
 let mqttLoading = false;
 async function saveMqtt() {
   const field = key => $(`mq${key}`).value.trim();
-  const values = {ip: field('ip'), pt: field('pt'), u: field('u'), p: field('p'), t: field('t') || 'firelamp'};
+  // Not trimmed: a broker password may start or end with a space.
+  const values = {ip: field('ip'), pt: field('pt'), u: field('u'), p: $('mqp').value, t: field('t') || 'firelamp'};
   const btn = $('mqsave');
   const note = $('mqst');
   const report = (text, color) => {
@@ -20,8 +21,16 @@ async function saveMqtt() {
     const headers = {'Content-Type': 'application/x-www-form-urlencoded'};
     const res = await csrfFetch('/setmqtt', {method: 'POST', headers, body});
     const x = await res.json();
-    if (x.ok) report(tr('Saved ✓', 'Сохранено ✓'), '#4ade80');
-    else report(tr('Error', 'Ошибка'), '#f87171');
+    if (x.ok) {
+      // The lamp silently rewrites what it cannot use (spaces, '+' or non-ASCII in the
+      // topic, a port out of range) and answers only ok, so show what it stored.
+      mqttLoaded = false;
+      await loadMqtt();
+      btn.disabled = true;   // loadMqtt() unlocks Save; the lock against a double tap stays 1.5 s
+      report(tr('Saved ✓', 'Сохранено ✓'), '#4ade80');
+    } else {
+      report(tr('Error', 'Ошибка'), '#f87171');
+    }
   } catch {
     report(tr('Network Error', 'Ошибка сети'), '#f87171');
   }
