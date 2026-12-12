@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Behavioural tests for the effect selector (Flames / Lava lamp / Aurora / Fireflies): sliders.js
- * sends /setfx, state.js pfx() renders the choice and hides the flame-only
+ * sends /setfx, state.js applyEffect() renders the choice and hides the flame-only
  * sliders, and presets carry the effect.
  * Run with:  node --test test/ui/effect.test.js
  */
@@ -85,15 +85,15 @@ describe('effect selector (sliders.js, state.js)', () => {
 
   test('switching from Lava lamp straight to Aurora keeps the flame sliders hidden', async () => {
     const ui = await boot();
-    ui.ctx.pfx(1);
-    ui.ctx.pfx(2);
+    ui.scope.applyEffect(1);
+    ui.scope.applyEffect(2);
     assert.equal(lavaOn(ui), true);
     assert.deepEqual([0, 1, 2, 3].map(i => act(ui, 'fx' + i)), [false, false, true, false]);
   });
 
   test('an out-of-range effect from the lamp falls back to Flames', async () => {
     const ui = await boot();
-    ui.ctx.pfx(7);
+    ui.scope.applyEffect(7);
     assert.equal(act(ui, 'fx0'), true);
     assert.equal(lavaOn(ui), false);
   });

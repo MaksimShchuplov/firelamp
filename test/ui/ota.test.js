@@ -8,7 +8,7 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const { boot, sheetButton, checkAndInstall } = require('../ui_helpers.js');
 
-// From the /update 200 to the first /info probe: doAfter's 5 s delay + one 3 s interval.
+// From the /update 200 to the first /info probe: onUpdateAccepted's 5 s delay + one 3 s interval.
 const FIRST_PROBE_MS = 8000;
 const PROBE_EVERY_MS = 3000;
 

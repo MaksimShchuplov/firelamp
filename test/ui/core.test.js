@@ -8,6 +8,8 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const {
   EMPTY_SLOTS, FILLED, boot, val, offline, moveSlider, stallPoll,
   sheetButton, checkAndInstall, rebootProbe, startedOTA,
@@ -37,7 +39,7 @@ describe('poll lifecycle (state.js / poll.js)', () => {
     const ui = await boot();
     await ui.advance(5000);
     const inflight = ui.last('/state');
-    ui.ctx.pausePoll();
+    ui.scope.pausePoll();
     await ui.advance(30000);
     assert.equal(ui.callsTo('/state').length, 2, 'no new polls while paused');
     await ui.respond(inflight, ui.state({ b: 7 }));
@@ -46,7 +48,7 @@ describe('poll lifecycle (state.js / poll.js)', () => {
 
   test('visibilitychange while paused does not poll', async () => {
     const ui = await boot();
-    ui.ctx.pausePoll();
+    ui.scope.pausePoll();
     await ui.setHidden(true);
     await ui.setHidden(false);
     assert.equal(ui.callsTo('/state').length, 1);
@@ -54,8 +56,8 @@ describe('poll lifecycle (state.js / poll.js)', () => {
 
   test('resumePoll is idempotent — never two intervals', async () => {
     const ui = await boot();
-    ui.ctx.resumePoll();
-    ui.ctx.resumePoll();
+    ui.scope.resumePoll();
+    ui.scope.resumePoll();
     assert.equal(ui.clock.intervals(), 1);
     await ui.advance(5000);
     assert.equal(ui.callsTo('/state').length, 2, 'exactly one poll per 5 s');
@@ -76,7 +78,7 @@ describe('poll lifecycle (state.js / poll.js)', () => {
     assert.equal(offline(ui), true);
     await ui.respond(ui.last('/state'), ui.state());
     assert.equal(offline(ui), false);
-    assert.equal(ui.ctx.pullFails, 0);
+    assert.equal(ui.scope.pollFails, 0);
   });
 
   test('a response discarded by the slider gate still clears the banner', async () => {
@@ -105,7 +107,7 @@ describe('poll lifecycle (state.js / poll.js)', () => {
     const ui = await boot();
     await moveSlider(ui, 'sb', 30);
     await ui.advance(200);
-    ui.ctx.pull();
+    ui.scope.poll();
     await ui.respond(ui.last('/state'), ui.state({ b: 100 }));
     assert.equal(val(ui, 'sb'), '30');
   });
@@ -123,8 +125,8 @@ describe('poll lifecycle (state.js / poll.js)', () => {
 
   test('an older poll answering after a newer one is ignored', async () => {
     const ui = await boot();
-    ui.ctx.pull(); const older = ui.last('/state');
-    ui.ctx.pull(); const newer = ui.last('/state');
+    ui.scope.poll(); const older = ui.last('/state');
+    ui.scope.poll(); const newer = ui.last('/state');
     await ui.respond(newer, ui.state({ b: 20 }));
     await ui.respond(older, ui.state({ b: 80 }));
     assert.equal(val(ui, 'sb'), '20');
@@ -195,7 +197,7 @@ describe('OTA (ota.js)', () => {
     const polls = ui.callsTo('/state').length;
     await ui.advance(60000);
     assert.equal(ui.callsTo('/state').length, polls);
-    assert.equal(ui.ctx.pollPaused, true);
+    assert.equal(ui.scope.pollPaused, true);
   });
 
   test('a non-OK /update fails immediately and resumes polling', async () => {
@@ -204,7 +206,7 @@ describe('OTA (ota.js)', () => {
     await ui.respond(ui.last('/update'), { error: 'busy' }, 503);
     assert.match(ui.el('vinfo').textContent, /Could not start/);
     assert.equal(ui.el('chk').dataset.mode, 'reload');
-    assert.equal(ui.ctx.otaActive, false);
+    assert.equal(ui.scope.otaActive, false);
     await ui.advance(15000);
     assert.equal(ui.callsTo('/info').length, 0, 'no reboot polling after a refused update');
     assert.ok(ui.callsTo('/state').length >= 2, 'polling resumed');
@@ -329,10 +331,10 @@ describe('preset buttons (presets.js)', () => {
 // The UI ships as ONE script: the gzipped concatenation in src/page.h. A
 // file-boundary hazard only breaks there, so run a core scenario on those
 // exact bytes, decompressed from a page.h generated into a temp dir.
-describe('shipped bundle', () => {
-  test('loads and runs the poll + slider path from the bytes build_page.py embeds', async (t) => {
-    if (process.env.UI_MUTATION) { t.skip('mutations target source text, not the bundle'); return; }
-    const py = `
+// Returns the decompressed bundle, or null after skipping t.
+function shippedBundle(t) {
+  if (process.env.UI_MUTATION) { t.skip('mutations target source text, not the bundle'); return null; }
+  const py = `
 import contextlib, gzip, os, re, shutil, sys, tempfile
 bp = sys.argv[1]
 ns = {"Import": lambda *a: None}
@@ -347,15 +349,22 @@ body = re.search(r"APP_JS_GZ\\[\\] PROGMEM = \\{(.*?)\\};", h, re.S).group(1)
 shutil.rmtree(tmp)
 sys.stdout.write(gzip.decompress(bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})", body))).decode("utf-8"))
 `;
-    let blob;
-    try { blob = execFileSync('python3', ['-c', py, path.resolve(__dirname, '..', '..', 'build_page.py')], { encoding: 'utf-8' }); }
-    catch (e) {
-      // Only a missing interpreter is a reason to skip; a build_page.py that
-      // fails must fail this test, not leave it silently green.
-      if (e.code === 'ENOENT') { t.skip('python3 unavailable'); return; }
-      throw e;
-    }
-    assert.ok(blob.length > 1000, 'bundle extracted from page.h');
+  let blob;
+  try { blob = execFileSync('python3', ['-c', py, path.resolve(__dirname, '..', '..', 'build_page.py')], { encoding: 'utf-8' }); }
+  catch (e) {
+    // Only a missing interpreter is a reason to skip; a build_page.py that
+    // fails must fail this test, not leave it silently green.
+    if (e.code === 'ENOENT') { t.skip('python3 unavailable'); return null; }
+    throw e;
+  }
+  assert.ok(blob.length > 1000, 'bundle extracted from page.h');
+  return blob;
+}
+
+describe('shipped bundle', () => {
+  test('loads and runs the poll + slider path from the bytes build_page.py embeds', async (t) => {
+    const blob = shippedBundle(t);
+    if (blob === null) return;
     const ui = await boot({ bundle: blob });
     await moveSlider(ui, 'sb', 30);
     await ui.advance(150);
@@ -363,5 +372,25 @@ sys.stdout.write(gzip.decompress(bytes(int(x, 16) for x in re.findall(r"0x([0-9a
     await ui.advance(5000);
     await ui.respond(ui.last('/state'), ui.state({ c: 77 }));
     assert.equal(val(ui, 'sc'), '77');
+  });
+
+  // handleRoot() appends an init script that calls the state functions by name;
+  // a rename on one side only is a ReferenceError the page survives silently.
+  test('every function the firmware init script calls exists, in source and bundle', async (t) => {
+    const cpp = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'handlers.cpp'), 'utf-8');
+    const root = cpp.slice(cpp.indexOf('static void handleRoot()'));
+    const fmt = root.match(/snprintf\(init, sizeof\(init\), "(<script>.*?<\/script>)"/);
+    assert.ok(fmt, 'handlers.cpp: init script snprintf not found');
+    const names = [...fmt[1].matchAll(/(\w+)\(%d\)/g)].map(m => m[1]);
+    assert.equal(names.length, 7, 'one call per registry param');
+    const script = fmt[1].replace(/^<script>|<\/script>$/g, '').replace(/%d/g, '1');
+    const blob = process.env.UI_MUTATION ? null : shippedBundle(t);
+    for (const opts of blob === null ? [{}] : [{}, { bundle: blob }]) {
+      const ui = await boot(opts);
+      for (const n of names) assert.equal(typeof ui.scope[n], 'function', `${n} is not a UI function`);
+      vm.runInContext(script, ui.ctx);
+      assert.equal(val(ui, 'sb'), '1');
+      assert.ok(ui.el('fx1').classList.contains('act'));
+    }
   });
 });

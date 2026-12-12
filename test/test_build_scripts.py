@@ -59,7 +59,7 @@ class TestLinkAssets:
 
     def test_init_script_unhides_before_anything_can_throw(self):
         root = (_HERE.parent / "src" / "handlers.cpp").read_text(encoding="utf-8")
-        assert "\"<script>document.documentElement.classList.remove('ld');pb(" in root
+        assert "\"<script>document.documentElement.classList.remove('ld');applyBright(" in root
         assert (_HERE.parent / "ui" / "css" / "base.css").read_text(encoding="utf-8").startswith(".ld body{visibility:hidden}")
 
     def test_version_follows_content(self):

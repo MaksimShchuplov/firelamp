@@ -45,7 +45,7 @@ describe('focus guard (state.js)', () => {
 
   test('a direct response (/reset) applies even though a slider still has focus', async () => {
     const ui = await boot();
-    ui.ctx.pb(30);                                     // the slider shows 30; the lamp will answer 100
+    ui.scope.applyBright(30);                                     // the slider shows 30; the lamp will answer 100
     ui.el('sb').focus();
     ui.el('rst').click();
     await ui.respond(ui.last('/reset'), ui.state());
@@ -153,9 +153,9 @@ describe('translated labels (lang.js)', () => {
 
   test('theme and effect buttons expose which one is selected', async () => {
     const ui = await boot();
-    ui.ctx.pth(2);
+    ui.scope.applyTheme(2);
     assert.deepEqual([0, 1, 2, 3].map(i => attr(ui, 'tb' + i, 'aria-pressed')), ['false', 'false', 'true', 'false']);
-    ui.ctx.pfx(3);
+    ui.scope.applyEffect(3);
     assert.deepEqual([0, 1, 2, 3].map(i => attr(ui, 'fx' + i, 'aria-pressed')), ['false', 'false', 'false', 'true']);
   });
 });

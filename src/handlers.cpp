@@ -96,10 +96,10 @@ static void handleRoot() {
     server.setContentLength(CONTENT_LENGTH_UNKNOWN);
     server.send(200, "text/html", "");
     server.sendContent_P(PAGE);
-    char init[128];
+    char init[256];
     // Un-hide first (see link_assets() in build_page.py): if app.js failed to
-    // load, pb() throws, and the page should still show with HTML defaults.
-    snprintf(init, sizeof(init), "<script>document.documentElement.classList.remove('ld');pb(%d);pc(%d);pco(%d);psp(%d);pbl(%d);pth(%d);pfx(%d);</script>",
+    // load, applyBright() throws, and the page should still show with HTML defaults.
+    snprintf(init, sizeof(init), "<script>document.documentElement.classList.remove('ld');applyBright(%d);applyContrast(%d);applyCooling(%d);applySparking(%d);applyBlend(%d);applyTheme(%d);applyEffect(%d);</script>",
              (int)uiBright, (int)uiContrast, (int)uiCooling, (int)uiSparking,
              (int)uiBlend, (int)uiTheme, (int)uiFx);
     server.sendContent(init);
