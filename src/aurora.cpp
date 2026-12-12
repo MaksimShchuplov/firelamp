@@ -18,9 +18,11 @@ static void initStars() {
 void auroraEffect() {
     const uint32_t now = millis();
     if (!s_init) { initStars(); s_init = true; s_last = now; }
-    s_t += (double)frameDt(now, s_last, AURORA_DT_MAX);
+    const float dt = frameDt(now, s_last, AURORA_DT_MAX);
+    s_t += (double)dt;
 
     Rgb8 *frame = effectFrame();
     auroraRender(s_stars, AURORA_STARS, s_t, uiTheme.load(std::memory_order_relaxed), frame);
-    for (int i = 0; i < NUM_LEDS; i++) nblend(leds[i], CRGB(frame[i].r, frame[i].g, frame[i].b), AURORA_BLEND);
+    const uint8_t blend = blendForDt(AURORA_BLEND, dt, msToSeconds(AURORA_REF_MS));
+    for (int i = 0; i < NUM_LEDS; i++) nblend(leds[i], CRGB(frame[i].r, frame[i].g, frame[i].b), blend);
 }

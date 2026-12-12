@@ -11,9 +11,9 @@
 // crash keeps all 800 LEDs lit until the power is cut. setup() has not
 // initialised the driver yet when this runs, and never continues past it.
 static void blankStripBeforeParking() {
-    FastLED.addLeds<WS2812B, LED_PIN, LED_COLOR_ORDER>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812B, LED_PIN, LED_COLOR_ORDER>(ledsOut, NUM_LEDS);
     FastLED.clear(true);
-    delay(BLANK_SETTLE_MS);   // let the black frame clock out before a restart or sleep can cut it
+    delay(BLANK_SETTLE_MS);   // let the strip latch the black frame before a restart or sleep can disturb the line
 }
 
 // Counts consecutive hard crashes (panic / watchdog). On the third crash

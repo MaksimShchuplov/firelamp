@@ -32,11 +32,10 @@
 #define SPARKING_DEFAULT    26
 #define BRIGHT_GAMMA        2.2f    // perceptual curve on the slider
 #define BRIGHT_FLOOR        4       // min stable raw PWM on WS2812B
-#define BRIGHT_DITHER_ON    16      // enable BINARY_DITHER above this raw value
-// FastLED's brightness scale at power-up. main.cpp starts appliedRaw at the same
-// value and setup() applies it, so applyBrightness() (which acts only when the
-// wanted raw value differs from appliedRaw) also works for a saved brightness
-// of 0. Before this, a lamp saved at 0 booted at FastLED's default scale of 255.
+// The brightness scale at power-up: appliedRaw starts at it (every frame is shown
+// at appliedRaw, and the first frames come before the saved brightness is
+// loaded), and setup() sets FastLED's own scale to the same value. A lamp saved
+// at 0 once booted at FastLED's default scale of 255.
 #define BRIGHT_RAW_BOOT     0
 
 // ---- UI parameter ranges ---------------------------------------------------
@@ -56,7 +55,32 @@
 
 // ---- Task / system ---------------------------------------------------------
 #define LEDTASK_STACK_BYTES     8192    // measured watermark ~3.2 KB; 8 KB gives 2× headroom
-// Frame timing reported by /debug (frame_stats.h). At ~39 FPS the averages
+// Both LED tasks are pinned to Core 0. ShowTask must outrank LEDTask: a frame
+// handed over starts at once, and LEDTask runs only while ShowTask is blocked,
+// which is what keeps the two from ever being inside FastLED or ledsOut[] together.
+#define LEDTASK_PRIORITY        1
+#define SHOWTASK_PRIORITY       2
+// ShowTask only runs FastLED.show(). Its deepest call chain in the linked image
+// (frame sizes summed along the call graph) is ~1.0 KB, down to the FreeRTOS
+// blocking path; every task carries ~0.5 KB more for an interrupt frame and the
+// coprocessor save area. The size is set by a path that should never run: the
+// IDF logs an error from under rmt_set_gpio() for an invalid pin or channel, and
+// that print (esp_log_write → vprintf → _vfprintf_r, whose own frame is 784 B)
+// brings the chain to ~3.1 KB, ~3.6 KB with the interrupt frame. LED_PIN is a
+// compile-time constant, so it is not expected, but a message must not turn into
+// a stack overflow. Computed, not measured on the lamp: /debug show_stack_free
+// reports the real headroom. LEDTask's 3.2 KB above, measured while it still
+// made this call itself, is a ceiling for the normal path.
+#define SHOWTASK_STACK_BYTES    6144
+// WS2812B takes a frame over only after the line has been low this long (280 µs
+// in the current datasheet, 50 µs in the first). With LEDTask rendering during
+// the transmission, the next frame can be ready the moment the last bit is out,
+// so ShowTask keeps this gap itself after such a frame; FastLED's own guard is
+// 50 µs. Frames shown without overlap are not held: they follow the previous
+// show by the tick delay and their render, exactly as before, and holding a fire
+// frame past the next tick would lengthen its period by 1 ms.
+#define STRIP_LATCH_US          300
+// Frame timing reported by /debug (frame_stats.h). At ~40 FPS the averages
 // settle within a second or two and a slow frame stays in the peak for 6.5–13 s.
 #define FRAME_EMA_SHIFT         4       // each frame weighs 1/16 in the moving averages
 #define FRAME_PEAK_WINDOW       256     // frames per peak bucket; the reported peak spans the last one to two buckets
@@ -98,7 +122,15 @@
 #define LAVA_CORE_MIX           0.75f   // peak share of the core colour in the wax
 #define LAVA_RIM_SHADE          0.55f   // wax brightness at its edge, rising to full by LAVA_CORE_LO: reads as volume
 #define LAVA_BG_LEVEL           40      // liquid brightness at the base, /255 of the theme's dark tone
-#define LAVA_BLEND              48      // nblend per frame: smooths motion and cross-fades effect switches
+#define LAVA_BLEND              48      // nblend per LAVA_REF_MS: smooths motion and cross-fades effect switches
+// The frame period the lava ran at when the values above were tuned by eye:
+// ~6.1 ms render + ~24.6 ms FastLED.show(), which the 1-tick vTaskDelay rounded
+// up to whole milliseconds. An estimate from the instruction-count model, not a
+// measurement; ARCHITECTURE.md (Effects) says how to refine it from /debug.
+// The per-frame amounts (LAVA_BLEND here, AURORA_BLEND, FLY_BLEND and the
+// fireflies' heading wander) are rescaled from this period to the actual one, so
+// a faster frame rate does not change how the effect moves per second.
+#define LAVA_REF_MS             31
 #define LAVA_DT_MAX             0.1f    // s; caps a frame step so a long pause resumes instead of jumping
 // heatRamp() inputs for the liquid, wax and core tones. Kept off the 0x40
 // multiples, where heatRamp has its deliberate seams (ARCHITECTURE.md), so the
@@ -126,7 +158,8 @@
 #define FLY_EMBER               0.22f   // faint glow left between flashes, so a fly never fully vanishes
 #define FLY_HALO                1.7f    // rows: glow radius (half brightness)
 #define FLY_REACH               4       // rows/cols scanned around each fly; the halo is negligible beyond
-#define FLY_BLEND               96      // nblend per frame: flashes are quick, keep them crisp
+#define FLY_BLEND               96      // nblend per FLY_REF_MS: flashes are quick, keep them crisp
+#define FLY_REF_MS              32      // tuned-at frame period (~7.0 ms render), see LAVA_REF_MS; also scales FLY_TURN's wander
 #define FLY_DT_MAX              0.1f    // s; caps a frame step after a pause
 
 // ---- Aurora (aurora.cpp, aurora_math.h) ---------------------------------------
@@ -157,7 +190,8 @@
 #define AURORA_STARS            14      // faint twinkling stars in the open sky
 #define AURORA_STAR_MIN_Y       6       // stars only above this row
 #define AURORA_STAR_LEVEL       26      // star peak brightness, /255
-#define AURORA_BLEND            40      // nblend per frame
+#define AURORA_BLEND            40      // nblend per AURORA_REF_MS
+#define AURORA_REF_MS           29      // tuned-at frame period (~3.9 ms render), see LAVA_REF_MS
 #define AURORA_DT_MAX           0.1f    // s; caps a frame step after a pause
 #define PRESET_NAME_MAX_LEN     15
 // Parameter count lives in params.cpp (PARAM_COUNT) — derived from the PARAMS[] registry.
@@ -190,7 +224,7 @@
 #define MQTT_RECONNECT_MAX_MS   60000   // exponential back-off ceiling while the broker stays down
 
 // ---- Fire algorithm tuning constants (magic numbers extracted) -------------
-#define SPARK_MIN_VARIANCE      40      // random range width for spark heat: [SPARK_INTENSITY-SPARK_MIN_VARIANCE .. SPARK_INTENSITY]
+#define SPARK_MIN_VARIANCE      40      // random range width for spark heat: [SPARK_INTENSITY-SPARK_MIN_VARIANCE .. SPARK_INTENSITY-1] (random8 excludes its upper bound)
 #define WIND_LERP_ALPHA         0.1f    // exponential smoothing coefficient for wind direction
 #define COOLING_VARIANCE        10      // ±window around uiCooling for per-row randomisation
 #define COOLING_ROW_SCALE       10      // maps cooling units to heat-per-row
@@ -253,8 +287,22 @@
 #define PALETTE_FLIP_MIN_MS     30
 
 // ---- Restart blanking -------------------------------------------------------
-// Time to let LEDTask push a black frame before a self-restart. Must cover a few
-// frames at the ~40 FPS WS2812B ceiling plus FastLED.show() for 800 LEDs (~24 ms).
+// blankStripForRestart() returns once LEDTask reports this many black frames in
+// a row, each sent to the end. Two, because one can be cut short without anyone
+// noticing: FastLED's RMT interrupt ends a frame early when a refill comes more
+// than half a refill late (fillNext() in idf4_rmt_impl.cpp), FastLED.show() still
+// returns normally, and the pixels past that point keep their last colours. The
+// next frame reaches them. The fixed 80 ms wait this replaced usually sent two.
+#define BLANK_ACK_FRAMES        2
+// Bounds that wait, so a restart always proceeds. Worst case when the request
+// lands just after an effect frame started rendering: the frame still being sent
+// (≤ 25 ms), that new frame (25 ms), then the black ones (25 ms each, a tick
+// between them), ~100 ms. The rest is room for the WiFi and lwIP tasks, which
+// run above both LED tasks on Core 0.
+#define BLANK_TIMEOUT_MS        250
+// Pause after a black frame that safeBootCheck() sent itself (FastLED.clear(true)
+// returns when the last bit is out), before the restart or deep sleep: the strip
+// needs STRIP_LATCH_US of quiet line to take the frame over.
 #define BLANK_SETTLE_MS         80
 
 // ---- Spark base rows --------------------------------------------------------

@@ -37,11 +37,24 @@ inline float flyGlow(float phase, float flash) {
     return FLY_EMBER + (1.0f - FLY_EMBER) * g;
 }
 
+// The heading takes one random step per frame, so it is a random walk: steps of
+// FLY_TURN * dt add up to a spread per second that grows with sqrt(dt), and the
+// flies would wander less at a higher frame rate. Steps of FLY_TURN * sqrt(dt *
+// ref) spread the same per second at any dt.
+// At dt == ref that is dt itself, and the comparison makes it so by construction
+// instead of by sqrtf(x * x) == x: that holds only for a correctly rounded
+// square root, and the lamp's sqrtf is its own libm's, which the host tests do
+// not run.
+inline float flyWanderDt(float dt) {
+    const float ref = msToSeconds(FLY_REF_MS);
+    return dt == ref ? dt : sqrtf(dt * ref);
+}
+
 // Advances one fly by dt. turn is a random number in [-1, 1] supplied by the
 // caller, so the motion stays deterministic for tests. Flies bounce off the
 // top and bottom; round the tube they simply wrap.
 inline void flyStep(Firefly &f, float dt, float turn) {
-    f.heading += FLY_TURN * turn * dt;
+    f.heading += FLY_TURN * turn * flyWanderDt(dt);
     f.x = fmodf(f.x + cosf(f.heading) * f.speed * dt / LAVA_ASPECT + (float)COLUMNS, (float)COLUMNS);
     f.y += sinf(f.heading) * f.speed * dt;
     if (f.y < FLY_Y_MIN) { f.y = FLY_Y_MIN; f.heading = -f.heading; }

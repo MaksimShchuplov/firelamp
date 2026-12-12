@@ -3,7 +3,8 @@
 #include "config.h"
 
 // Frame-timing statistics behind /debug (header-only, unit-tested). The state
-// belongs to LEDTask alone; main.cpp publishes the results to Core 1.
+// belongs to LEDTask alone; main.cpp publishes the results to Core 1. ShowTask
+// only hands its two timestamps back.
 
 constexpr uint32_t US_PER_SECOND = 1000000;
 constexpr uint32_t US_EMA_MAX    = UINT32_MAX >> FRAME_EMA_SHIFT;
@@ -32,17 +33,29 @@ inline uint8_t frameFxSlot(bool overlay, uint8_t fx) {
     return (overlay || fx >= FX_COUNT) ? FRAME_FX_NONE : fx;
 }
 
+// Whether LEDTask may go on to render the next frame while this one is still
+// being sent. Only for the effects that move by elapsed time: the fire advances
+// one step per frame, so its period has to stay render + show, and a bar or the
+// pre-restart blank must be on the strip before anything else happens.
+inline bool frameOverlapsShow(uint8_t fxSlot) {
+    return fxSlot < FX_COUNT && fxSlot != FX_FIRE;
+}
+
+// How many black frames in a row have been sent completely: what LEDTask's answer
+// to blankStripForRestart() rests on (BLANK_ACK_FRAMES, config.h).
+inline uint8_t blackFrameRun(uint8_t run, bool sentBlack) {
+    if (!sentBlack) return 0;
+    return run < BLANK_ACK_FRAMES ? (uint8_t)(run + 1) : run;
+}
+
 struct FrameStats {
-    // start / rendered / shown are micros() readings of one frame. Only their
-    // unsigned differences are used, which stay right across the 71.6-minute
-    // wrap of micros().
-    void add(uint8_t fxSlot, uint32_t start, uint32_t rendered, uint32_t shown) {
+    // Render and show are fed separately because they overlap for the effects
+    // above: a frame's show is still running while the next frame renders. All
+    // arguments are micros() readings. Only their unsigned differences are
+    // used, which stay right across the 71.6-minute wrap of micros().
+    void addRender(uint8_t fxSlot, uint32_t start, uint32_t rendered) {
         const uint32_t render = rendered - start;
         renderAcc = usEmaAdd(renderAcc, render);
-        showAcc   = usEmaAdd(showAcc, shown - rendered);
-        if (started) frameAcc = usEmaAdd(frameAcc, start - lastStart);
-        lastStart = start;
-        started   = true;
         if (fxSlot < FX_COUNT) fxAcc[fxSlot] = usEmaAdd(fxAcc[fxSlot], render);
 
         // Two buckets rather than a decaying maximum: the reported peak is a
@@ -54,6 +67,15 @@ struct FrameStats {
             peakNow    = 0;
             peakFrames = 0;
         }
+    }
+
+    // The frame period is show start to show start: what the strip sees, with
+    // or without the overlap.
+    void addShow(uint32_t start, uint32_t shown) {
+        showAcc = usEmaAdd(showAcc, shown - start);
+        if (started) frameAcc = usEmaAdd(frameAcc, start - lastStart);
+        lastStart = start;
+        started   = true;
     }
 
     uint32_t renderUs() const             { return usEmaValue(renderAcc); }

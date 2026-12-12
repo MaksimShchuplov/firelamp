@@ -16,6 +16,7 @@ These rules exist so AI-assisted edits stay scoped: touch one file, load one fil
 | Aurora effect | `aurora_math.h` (math + `auroraRender()`); `aurora.cpp` likewise |
 | Fireflies effect | `firefly_math.h` (math + `flyRender()`); `fireflies.cpp` likewise |
 | Helper shared by those effects (mix, phase wrap, frame dt, frame buffer) | `effect_math.h` |
+| Frame hand-off between LEDTask and ShowTask, which frames render during the show | `main.cpp` (`ledTask()`, `showTask()`), `frame_stats.h` (`frameOverlapsShow()`) |
 | Number of effects | `config.h` `FX_COUNT` — mirrored in index.html and `EFFECT_COUNT` in globals.js (checked by test_consistency.py) |
 | Web UI layout / HTML | `ui/index.html` only |
 | Web UI styles / CSS  | `ui/css/<name>.css` only |
@@ -71,6 +72,11 @@ and has already been "fixed" and reverted more than once.
 - `windDir[]`, `windTarget[]`, `lastWindChange` — Core 0 only. Never read/write from Core 1.
 - `buildHeatPalette()` — Core 1 only. Double-buffer + seq_cst flip keeps Core 0 safe.
 - `recalcCooling()` — Core 1 only. Writes `coolMax[]` (atomic array, read Core 0).
+- `leds[]` — LEDTask only, and the only buffer render code writes. `ledsOut[]` is what FastLED sends: LEDTask copies a finished frame into it in `ledTask()` and nothing else writes it.
+- `FastLED.*` — ShowTask only once `setup()` has run. No `FastLED.clear()`, `setBrightness()` or `show()` in render code: `FastLED.show()` may be running at that moment, and `FastLED.clear()` clears `ledsOut[]`, the frame being sent. Clear `leds[]` with `clearFrame()` (`fire.cpp`); brightness goes through `appliedRaw`.
+- Lava, aurora, fireflies render during the show, at a frame rate that is not fixed: nothing in them may change by a fixed amount per frame. Motion takes `dt`; a per-frame blend goes through `blendForDt()`, per-frame randomness through a √dt step like `flyWanderDt()`.
+- The fire advances one step per frame and must stay out of `frameOverlapsShow()`: a shorter period speeds the flames up.
+- `blankStripForRestart()` — Core 1 only; returns when LEDTask has acknowledged `BLANK_ACK_FRAMES` black frames in a row.
 
 ## HTTP handler pattern
 

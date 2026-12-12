@@ -16,5 +16,6 @@ void firefliesEffect() {
 
     Rgb8 *frame = effectFrame();
     flyRender(s_f, FLY_COUNT, uiTheme.load(std::memory_order_relaxed), frame);
-    for (int i = 0; i < NUM_LEDS; i++) nblend(leds[i], CRGB(frame[i].r, frame[i].g, frame[i].b), FLY_BLEND);
+    const uint8_t blend = blendForDt(FLY_BLEND, dt, msToSeconds(FLY_REF_MS));
+    for (int i = 0; i < NUM_LEDS; i++) nblend(leds[i], CRGB(frame[i].r, frame[i].g, frame[i].b), blend);
 }

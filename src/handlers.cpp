@@ -190,6 +190,7 @@ static void handleDebug() {
     if (!isWebRequest()) return;
     char j[768];
     uint32_t watermark = ledTaskHandle ? uxTaskGetStackHighWaterMark(ledTaskHandle) : 0;
+    uint32_t showFree  = showTaskHandle ? uxTaskGetStackHighWaterMark(showTaskHandle) : 0;
     String   ssid      = jsonEscape(WiFi.SSID());
     String   ip        = WiFi.localIP().toString();
     const uint32_t fps10 = fpsTenths(framePeriodUs.load(std::memory_order_relaxed));
@@ -202,7 +203,7 @@ static void handleDebug() {
              "{\"uptime_s\":%lu,\"free_heap\":%u,\"min_heap\":%u,"
              // loop_stack_free: this handler runs on loopTask, the task that also
              // does the TLS for /checkupdate and /update on its 8 KB stack.
-             "\"led_stack_free\":%lu,\"loop_stack_free\":%lu,\"task_count\":%u,"
+             "\"led_stack_free\":%lu,\"show_stack_free\":%lu,\"loop_stack_free\":%lu,\"task_count\":%u,"
              "\"rssi_dbm\":%d,\"ssid\":\"%s\",\"ip\":\"%s\","
              "\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"bl\":%d,\"th\":%d,\"fx\":%d,"
              "\"bright_raw\":%d,\"power_mw\":%lu,\"upd\":%d,"
@@ -213,6 +214,7 @@ static void handleDebug() {
              (unsigned)ESP.getFreeHeap(),
              (unsigned)ESP.getMinFreeHeap(),
              (unsigned long)watermark,
+             (unsigned long)showFree,
              (unsigned long)uxTaskGetStackHighWaterMark(NULL),
              (unsigned)uxTaskGetNumberOfTasks(),
              (int)WiFi.RSSI(), ssid.c_str(), ip.c_str(),

@@ -83,6 +83,7 @@ void   markDirty();                                 // (globals.h inline) mark N
 - `markDirty()`, `buildHeatPalette()`, `recalcCooling()` — Core 1 only.
 - `windDir[]`, `windTarget[]`, `lastWindChange` — Core 0 only.
 - `heatPalette` uses double-buffer + `seq_cst` atomic index flip (`activePal`).
+- Render code writes `leds[]` only and never calls `FastLED.*`: ShowTask sends `ledsOut[]` while LEDTask renders the next frame.
 
 ## HTTP handler pattern
 

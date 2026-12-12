@@ -13,12 +13,34 @@ inline float wrapPhase(double radians) {
     return (float)fmod(radians, 2.0 * M_PI);
 }
 
+// A frame's dt is this of a millis() difference, and so is each effect's
+// reference period (*_REF_MS): a frame exactly one reference period long gets
+// the very same float, which blendForDt() and flyWanderDt() compare against.
+inline float msToSeconds(uint32_t ms) { return (float)ms / 1000.0f; }
+
 // Seconds since the previous frame, capped at dtMax so a long pause resumes
 // instead of jumping. Unsigned subtraction keeps it right across the millis() wrap.
 inline float frameDt(uint32_t now, uint32_t &last, float dtMax) {
-    const float dt = (float)(now - last) / 1000.0f;
+    const float dt = msToSeconds(now - last);
     last = now;
     return dt > dtMax ? dtMax : dt;
+}
+
+// nblend amount for a frame dt seconds after the previous one. The effects were
+// tuned as "blend perRef into leds[] every frame" at one frame per refDt; a
+// shorter frame gets the amount that leaves the same share of the old picture
+// after the same time, (1 - perRef/255)^(dt/refDt), so the smoothing lasts as
+// long in seconds whatever the frame rate.
+// A frame at or beyond refDt keeps perRef: that is what the lamp always did,
+// and it keeps the first frame after a pause (dt is capped, the real gap is
+// unknown) one step of a cross-fade. Scaled up, it would replace half to three
+// quarters of the previous effect's picture at once. So does dt == 0, which is
+// not a frame of no duration but an effect's very first one: frameDt() starts
+// its clock there, and no two real frames share a millisecond (a show takes 24).
+inline uint8_t blendForDt(uint8_t perRef, float dt, float refDt) {
+    if (dt <= 0.0f || dt >= refDt) return perRef;
+    const float keep = powf(1.0f - (float)perRef / 255.0f, dt / refDt);
+    return (uint8_t)(255.0f * (1.0f - keep) + 0.5f);
 }
 
 // A uniform 16-bit random number mapped onto [lo, hi]. The caller supplies the

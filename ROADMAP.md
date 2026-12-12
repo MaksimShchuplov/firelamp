@@ -117,6 +117,41 @@ visible affordance, which is a UI design decision, not a surgical fix.
 
 ---
 
+### Fire and ESP32-S3 audit (Dec 2026) — waiting for the owner at the lamp
+
+Trigger: the owner can watch the lamp. The owner chose to leave the fire as it
+is until then. Each item changes the look or needs hardware; labels say how it
+is known (checked = read in code; model = host simulation; unknown = needs the lamp).
+
+- **Brightness 1–15 are one setting** (checked): `brightToRaw()` maps them all to
+  raw 4. A remap makes each position distinct but brightens every low setting,
+  presets and Home Assistant values included.
+- **Low-brightness rounding** (model): FastLED's `scale8` rounds down; at raw 4,
+  24 % (Fire) to 71 % (Ember) of lit LEDs go out black. Rounding instead needs
+  our own scaling before `show()`; how WS2812B renders 1/255 is unknown.
+- **Unseeded FastLED RNG** (generator checked, bias model): seed 1337 on every
+  boot; the model shows a fixed per-column spark bias (9.0–11.4 % against
+  10.2 %, a hotter side of the tube). `random16_set_seed(esp_random())` plus
+  per-frame `random16_add_entropy()` removes it, dims the model fire about 4 %
+  and gives lava and fireflies a different start each boot. Visibility unknown.
+- **Wind** (model): rows shift by whole columns and all 40 retarget together
+  every 2 s, a 0.5 Hz rhythm of shear. Fractional, desynchronised wind changes
+  the look clearly; tune side by side.
+- **Contrast 0–15** (checked/model): contrast 0 leaves two colours; at
+  brightness 100 FastLED's power estimate exceeds the 60 W supply below about
+  contrast 25 (real current unknown). The UI labels 0–25 "Yellows and whites".
+- **`FASTLED_RMT_MEM_BLOCKS=4`** (checked in code, untested on the S3 wrap): a
+  refill can be ~60 µs late instead of ~30 µs before a frame is cut. Ship
+  alone, with the owner watching, after the show-task overlap is confirmed.
+- **Second data line** (driver checked, rate model): FastLED's RMT4 driver
+  already sends one controller per channel in parallel; two halves of 20 rows
+  on two pins (one wire, a spare 74AHCT125 gate, a series resistor) halve the
+  24 ms show. The fire would need explicit pacing. Above 100 FPS FastLED's
+  dithering switches on, and the low-brightness dither gate removed in Dec 2026
+  (off below raw 16) may be needed again.
+- **Chip temperature in `/debug`**: diagnostic only; it reads the ESP die, not
+  the LEDs.
+
 ## Open questions
 
 ### HARDWARE.md geometry does not add up

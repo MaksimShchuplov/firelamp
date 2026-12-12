@@ -533,12 +533,26 @@ void test_mqtt_b_clamps_low_and_truncates() {
 //  Frame timing for /debug (frame_stats.h)
 // =============================================================================
 
-// One LEDTask iteration per frame: render, show, then the rest of the loop.
+// One LEDTask iteration per frame as the fire and the bars run it: render, wait
+// for the whole show, then the rest of the loop.
 static uint32_t runFrames(FrameStats &s, uint32_t t, int n, uint8_t fxSlot,
                           uint32_t renderUs, uint32_t showUs, uint32_t idleUs) {
     for (int i = 0; i < n; i++) {
-        s.add(fxSlot, t, t + renderUs, t + renderUs + showUs);
+        s.addRender(fxSlot, t, t + renderUs);
+        s.addShow(t + renderUs, t + renderUs + showUs);
         t += renderUs + showUs + idleUs;
+    }
+    return t;
+}
+
+// The lava, aurora and fireflies: each frame renders while the previous one is
+// still being sent, and is handed over gapUs after that show ends.
+static uint32_t runOverlappedFrames(FrameStats &s, uint32_t t, int n, uint8_t fxSlot,
+                                    uint32_t renderUs, uint32_t showUs, uint32_t gapUs) {
+    for (int i = 0; i < n; i++) {
+        s.addRender(fxSlot, t + 1000, t + 1000 + renderUs);   // after the 1-tick delay, inside the show
+        s.addShow(t, t + showUs);
+        t += showUs + gapUs;
     }
     return t;
 }
@@ -599,6 +613,61 @@ void test_overlay_frames_count_toward_no_effect() {
     TEST_ASSERT_EQUAL_UINT8(FRAME_FX_NONE, frameFxSlot(false, FX_COUNT));
     TEST_ASSERT_EQUAL_UINT8(FRAME_FX_NONE, frameFxSlot(false, 255));
     TEST_ASSERT_TRUE(FRAME_FX_NONE >= FX_COUNT);
+}
+
+void test_only_the_time_based_effects_render_during_the_show() {
+    // The fire advances one step per frame: overlapping it would shorten its
+    // period and speed the flames up. Bars and the blank must be on the strip
+    // before LEDTask goes on.
+    TEST_ASSERT_FALSE(frameOverlapsShow(FX_FIRE));
+    TEST_ASSERT_TRUE(frameOverlapsShow(FX_LAVA));
+    TEST_ASSERT_TRUE(frameOverlapsShow(FX_AURORA));
+    TEST_ASSERT_TRUE(frameOverlapsShow(FX_FIREFLIES));
+    TEST_ASSERT_FALSE(frameOverlapsShow(FRAME_FX_NONE));
+    TEST_ASSERT_FALSE(frameOverlapsShow(255));
+    int overlapped = 0;
+    for (uint8_t fx = 0; fx < FX_COUNT; fx++) overlapped += frameOverlapsShow(fx);
+    TEST_ASSERT_EQUAL_INT(FX_COUNT - 1, overlapped);
+}
+
+void test_restart_blank_is_acknowledged_only_after_black_frames_in_a_row() {
+    // One black frame is not an answer: the driver can cut a frame short and
+    // still report it sent (config.h, BLANK_ACK_FRAMES).
+    TEST_ASSERT_TRUE(BLANK_ACK_FRAMES >= 2);
+    uint8_t run = blackFrameRun(0, true);
+    TEST_ASSERT_EQUAL_UINT8(1, run);
+    TEST_ASSERT_TRUE(run < BLANK_ACK_FRAMES);
+    // A lit frame in between starts the count over.
+    run = blackFrameRun(run, false);
+    TEST_ASSERT_EQUAL_UINT8(0, run);
+    for (int sent = 1; sent <= BLANK_ACK_FRAMES; sent++) {
+        run = blackFrameRun(run, true);
+        TEST_ASSERT_EQUAL_INT(sent >= BLANK_ACK_FRAMES, run >= BLANK_ACK_FRAMES);
+    }
+    // The strip stays blanked through a whole portal upload, thousands of
+    // frames: the count must not wrap back under the threshold.
+    for (int i = 0; i < 2000; i++) {
+        run = blackFrameRun(run, true);
+        TEST_ASSERT_TRUE(run >= BLANK_ACK_FRAMES);
+    }
+    TEST_ASSERT_EQUAL_UINT8(0, blackFrameRun(run, false));
+}
+
+void test_frame_stats_period_is_show_to_show_when_render_overlaps_it() {
+    FrameStats s;
+    uint32_t t = runOverlappedFrames(s, 7000, 1, FX_FIREFLIES, 6700, 24600, 300);
+    TEST_ASSERT_EQUAL_UINT32(0, s.frameUs());   // one show has no period yet
+    t = runOverlappedFrames(s, t, 60, FX_FIREFLIES, 6700, 24600, 300);
+    TEST_ASSERT_EQUAL_UINT32(6700, s.renderUs());
+    TEST_ASSERT_EQUAL_UINT32(6700, s.renderUsFx(FX_FIREFLIES));
+    TEST_ASSERT_EQUAL_UINT32(24600, s.showUs());
+    TEST_ASSERT_EQUAL_UINT32(24900, s.frameUs());   // not render + show: the render is inside the show
+    TEST_ASSERT_EQUAL_UINT32(402, fpsTenths(s.frameUs()));
+
+    // Back to the fire: the period is render + show + the rest of the loop again.
+    runFrames(s, t, 400, FX_FIRE, 500, 24600, 900);
+    TEST_ASSERT_EQUAL_UINT32(26000, s.frameUs());
+    TEST_ASSERT_EQUAL_UINT32(6700, s.renderUsFx(FX_FIREFLIES));
 }
 
 void test_frame_stats_split_render_show_and_period() {
@@ -724,6 +793,73 @@ void test_frame_dt_caps_a_pause_and_survives_the_millis_wrap() {
     last = 0xFFFFFFF0u;
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.026f, frameDt(10, last, 0.1f));   // 16 ms before the wrap + 10 after
     TEST_ASSERT_EQUAL_FLOAT(0.0f, frameDt(10, last, 0.1f));
+}
+
+// The reference periods as the effects pass them.
+static const float LAVA_REF = msToSeconds(LAVA_REF_MS), AURORA_REF = msToSeconds(AURORA_REF_MS),
+                   FLY_REF = msToSeconds(FLY_REF_MS);
+
+void test_blend_for_dt_is_the_tuned_amount_at_the_reference_period() {
+    // The look was tuned at one frame per reference period: there every amount
+    // must come back untouched, for the dt frameDt() really produces.
+    const uint32_t refMs[] = {LAVA_REF_MS, AURORA_REF_MS, FLY_REF_MS};
+    for (uint32_t ms : refMs) {
+        uint32_t last = 5000;
+        const float dt = frameDt(5000 + ms, last, 0.1f);
+        for (int per = 0; per <= 255; per++)
+            TEST_ASSERT_EQUAL_UINT8(per, blendForDt((uint8_t)per, dt, msToSeconds(ms)));
+    }
+    TEST_ASSERT_EQUAL_UINT8(LAVA_BLEND, blendForDt(LAVA_BLEND, LAVA_REF, LAVA_REF));
+    TEST_ASSERT_EQUAL_UINT8(AURORA_BLEND, blendForDt(AURORA_BLEND, AURORA_REF, AURORA_REF));
+    TEST_ASSERT_EQUAL_UINT8(FLY_BLEND, blendForDt(FLY_BLEND, FLY_REF, FLY_REF));
+}
+
+void test_blend_for_dt_is_never_more_than_the_tuned_amount() {
+    // A late frame, and the first one after a pause (dt capped at *_DT_MAX),
+    // blend as they always did: an effect switch stays a cross-fade.
+    for (int per = 0; per <= 255; per++) {
+        TEST_ASSERT_EQUAL_UINT8(per, blendForDt((uint8_t)per, 0.033f, LAVA_REF));
+        TEST_ASSERT_EQUAL_UINT8(per, blendForDt((uint8_t)per, LAVA_DT_MAX, LAVA_REF));
+        uint8_t prev = 0;
+        for (uint32_t ms = 1; ms <= LAVA_REF_MS; ms++) {
+            const uint8_t b = blendForDt((uint8_t)per, msToSeconds(ms), LAVA_REF);
+            TEST_ASSERT_TRUE(b >= prev && b <= per);
+            prev = b;
+        }
+        // dt == 0 is an effect's first frame, where frameDt() starts its clock.
+        TEST_ASSERT_EQUAL_UINT8(per, blendForDt((uint8_t)per, 0.0f, LAVA_REF));
+    }
+    uint32_t last = 777;
+    TEST_ASSERT_EQUAL_UINT8(FLY_BLEND, blendForDt(FLY_BLEND, frameDt(777, last, FLY_DT_MAX), FLY_REF));
+    TEST_ASSERT_EQUAL_UINT8(255, blendForDt(255, 0.001f, LAVA_REF));      // "replace" stays "replace"
+    TEST_ASSERT_EQUAL_UINT8(0, blendForDt(0, 0.020f, LAVA_REF));
+}
+
+void test_blend_for_dt_keeps_the_smoothing_time_at_a_higher_frame_rate() {
+    // What is left of the old picture after one second must not depend on the
+    // frame period. With the constant per-frame amount it did: at 24 ms the
+    // lava kept 0.02 % where the tuned 31 ms kept 0.12 %.
+    struct { uint8_t per; uint32_t refMs; } fx[] = {
+        {LAVA_BLEND, LAVA_REF_MS}, {AURORA_BLEND, AURORA_REF_MS}, {FLY_BLEND, FLY_REF_MS}};
+    for (const auto &e : fx) {
+        const double tuned = pow(1.0 - e.per / 255.0, 1000.0 / e.refMs);
+        for (uint32_t ms = 12; ms <= e.refMs; ms++) {
+            const uint8_t b    = blendForDt(e.per, msToSeconds(ms), msToSeconds(e.refMs));
+            const double  left = pow(1.0 - b / 255.0, 1000.0 / ms);
+            // Within the 8-bit rounding of the amount: up to half a step, every frame.
+            const double slack = (1000.0 / ms) * log((255.0 - b + 0.5) / (255.0 - b - 0.5)) / 2.0;
+            TEST_ASSERT_TRUE(fabs(log(left / tuned)) <= 1.01 * slack);
+        }
+        const double constant = pow(1.0 - e.per / 255.0, 1000.0 / 24.0);
+        TEST_ASSERT_TRUE(constant < 0.5 * tuned);   // the drift the helper removes
+    }
+    // The amounts at the ~24.5 ms the strip allows (dt alternates 24 and 25 ms).
+    TEST_ASSERT_EQUAL_UINT8(38, blendForDt(LAVA_BLEND, 0.024f, LAVA_REF));
+    TEST_ASSERT_EQUAL_UINT8(39, blendForDt(LAVA_BLEND, 0.025f, LAVA_REF));
+    TEST_ASSERT_EQUAL_UINT8(34, blendForDt(AURORA_BLEND, 0.024f, AURORA_REF));
+    TEST_ASSERT_EQUAL_UINT8(35, blendForDt(AURORA_BLEND, 0.025f, AURORA_REF));
+    TEST_ASSERT_EQUAL_UINT8(76, blendForDt(FLY_BLEND, 0.024f, FLY_REF));
+    TEST_ASSERT_EQUAL_UINT8(79, blendForDt(FLY_BLEND, 0.025f, FLY_REF));
 }
 
 void test_rand_range_spans_exactly_lo_to_hi() {
@@ -1078,6 +1214,80 @@ void test_fly_step_wraps_round_the_tube_and_bounces_off_top_and_bottom() {
     }
 }
 
+void test_fly_wander_step_is_unchanged_at_the_reference_period() {
+    // Bit for bit, not "close": at the tuned frame period the flies must fly
+    // exactly as they did when the step was FLY_TURN * turn * dt.
+    uint32_t last = 0;
+    const float dt = frameDt(FLY_REF_MS, last, FLY_DT_MAX);
+    TEST_ASSERT_TRUE(flyWanderDt(dt) == dt);
+    for (int i = 0; i <= 200; i++) {
+        const float turn = (float)i / 100.0f - 1.0f;
+        Firefly f = {7.3f, 20.0f, 0.1f * (float)i, 1.1f, 0.4f, 3.0f, 1.5f};
+        float heading = f.heading;
+        heading += FLY_TURN * turn * dt;
+        flyStep(f, dt, turn);
+        TEST_ASSERT_TRUE(f.heading == heading);
+        TEST_ASSERT_TRUE(f.x == fmodf(7.3f + cosf(heading) * 1.1f * dt / LAVA_ASPECT + (float)COLUMNS, (float)COLUMNS));
+    }
+}
+
+void test_fly_wander_step_is_the_geometric_mean_of_dt_and_the_reference_period() {
+    // Exact, where the statistics below can only bound the step to a few
+    // percent: sqrt(dt * ref), and flyStep() turns the heading by just that.
+    const float ref = msToSeconds(FLY_REF_MS);
+    for (uint32_t ms = 1; ms <= 100; ms++) {
+        const float  dt = msToSeconds(ms);
+        const double w  = flyWanderDt(dt);
+        TEST_ASSERT_TRUE(fabs(w * w - (double)dt * ref) <= 1e-6 * dt * ref);
+        for (float turn : {-1.0f, -0.37f, 0.0f, 0.5f, 1.0f}) {
+            Firefly f = {7.3f, 20.0f, 0.9f, 0.0f, 0.4f, 3.0f, 1.5f};
+            flyStep(f, dt, turn);
+            TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.9f + FLY_TURN * turn * sqrtf(dt * ref), f.heading);
+        }
+    }
+    // Not the old per-frame step anywhere but at the reference period.
+    Firefly f = {7.3f, 20.0f, 0.9f, 0.0f, 0.4f, 3.0f, 1.5f};
+    flyStep(f, 0.024f, 1.0f);
+    TEST_ASSERT_TRUE(f.heading - 0.9f > 1.1f * FLY_TURN * 0.024f);
+}
+
+// testRand16() repeats after 65,536 numbers, fewer than one run below draws.
+static uint32_t g_wanderRand = 0;
+static uint16_t wanderRand16() {
+    g_wanderRand = g_wanderRand * 1664525u + 1013904223u;
+    return (uint16_t)(g_wanderRand >> 16);
+}
+
+// Spread (standard deviation, radians) of the heading over about one second of
+// frames dt apart, per root second, over many flies. turnBy() is one frame's
+// turn; the flies stand still (speed 0), so none bounces and flips its heading.
+static double headingSpreadPerRootSecond(float dt, void (*turnBy)(Firefly &, float, float)) {
+    const int flies = 20000, frames = (int)lroundf(1.0f / dt);
+    g_wanderRand = 4242;
+    double sum = 0.0, sumSq = 0.0;
+    for (int i = 0; i < flies; i++) {
+        Firefly f = {7.3f, 20.0f, 0.0f, 0.0f, 0.4f, 3.0f, 1.5f};
+        for (int k = 0; k < frames; k++) turnBy(f, dt, randRange(-1.0f, 1.0f, wanderRand16()));
+        sum += f.heading; sumSq += (double)f.heading * f.heading;
+    }
+    const double mean = sum / flies;
+    return sqrt((sumSq / flies - mean * mean) / ((double)frames * dt));
+}
+
+void test_fly_wander_per_second_does_not_depend_on_the_frame_rate() {
+    const float ref = msToSeconds(FLY_REF_MS);
+    const double tuned = headingSpreadPerRootSecond(ref, flyStep);
+    // Uniform steps in [-1, 1] have variance 1/3: FLY_TURN * sqrt(ref / 3).
+    // 20,000 flies put the sampling error near 0.5 %.
+    TEST_ASSERT_TRUE(fabs(tuned - FLY_TURN * sqrt(ref / 3.0)) <= 0.03 * tuned);
+    for (float dt : {0.0125f, 0.020f, 0.024f, 0.025f, 0.040f})
+        TEST_ASSERT_TRUE(fabs(headingSpreadPerRootSecond(dt, flyStep) - tuned) <= 0.03 * tuned);
+    // The old step, for contrast: at 80 FPS the flies wandered 37 % less.
+    const double old80 = headingSpreadPerRootSecond(
+        0.0125f, [](Firefly &f, float dt, float turn) { f.heading += FLY_TURN * turn * dt; });
+    TEST_ASSERT_TRUE(old80 < 0.7 * tuned);
+}
+
 void test_fly_halo_is_half_at_its_radius_and_negligible_at_reach() {
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, flyHalo(0.0f));
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.5f, flyHalo(FLY_HALO));
@@ -1228,10 +1438,9 @@ void test_lava_blob_phases_stay_wrapped_and_motion_stays_continuous() {
 
 void test_boot_brightness_scale_matches_applied_raw_for_every_saved_brightness() {
     // main.cpp starts appliedRaw at BRIGHT_RAW_BOOT and setup() sets FastLED to the
-    // same value. applyBrightness() acts only when brightToRaw(b) differs from
-    // appliedRaw, so: saved 0 must map to the boot value (FastLED is already there),
-    // and any other brightness must differ from it (so it does get applied). A
-    // lamp saved at 0 once booted at FastLED's default scale of 255.
+    // same value; every frame is then shown at appliedRaw. So: saved 0 must map to
+    // the boot value, and any other brightness must differ from it. A lamp saved
+    // at 0 once booted at FastLED's default scale of 255.
     TEST_ASSERT_EQUAL_UINT8(BRIGHT_RAW_BOOT, brightToRaw(0));
     for (int b = BRIGHT_MIN + 1; b <= BRIGHT_MAX; b++)
         TEST_ASSERT_TRUE(brightToRaw((uint8_t)b) != BRIGHT_RAW_BOOT);
@@ -1335,6 +1544,9 @@ int main() {
     RUN_TEST(test_us_ema_clamps_instead_of_overflowing);
     RUN_TEST(test_fps_is_derived_from_the_frame_period_in_tenths);
     RUN_TEST(test_overlay_frames_count_toward_no_effect);
+    RUN_TEST(test_only_the_time_based_effects_render_during_the_show);
+    RUN_TEST(test_restart_blank_is_acknowledged_only_after_black_frames_in_a_row);
+    RUN_TEST(test_frame_stats_period_is_show_to_show_when_render_overlaps_it);
     RUN_TEST(test_frame_stats_split_render_show_and_period);
     RUN_TEST(test_frame_stats_are_unaffected_by_the_micros_wrap);
     RUN_TEST(test_frame_stats_keep_one_render_average_per_effect);
@@ -1344,6 +1556,9 @@ int main() {
     RUN_TEST(test_tube_dx_wraps_the_short_way_round);
     RUN_TEST(test_pixel_index_puts_the_base_row_at_the_end_of_the_strip);
     RUN_TEST(test_frame_dt_caps_a_pause_and_survives_the_millis_wrap);
+    RUN_TEST(test_blend_for_dt_is_the_tuned_amount_at_the_reference_period);
+    RUN_TEST(test_blend_for_dt_is_never_more_than_the_tuned_amount);
+    RUN_TEST(test_blend_for_dt_keeps_the_smoothing_time_at_a_higher_frame_rate);
     RUN_TEST(test_rand_range_spans_exactly_lo_to_hi);
     RUN_TEST(test_add_sat_clips_at_white);
     RUN_TEST(test_lava_field_is_seamless_across_the_tube_join);
@@ -1373,6 +1588,9 @@ int main() {
     RUN_TEST(test_aurora_surge_band_travels_and_alternates_direction);
     RUN_TEST(test_fly_glow_rises_peaks_fades_and_keeps_an_ember);
     RUN_TEST(test_fly_step_wraps_round_the_tube_and_bounces_off_top_and_bottom);
+    RUN_TEST(test_fly_wander_step_is_unchanged_at_the_reference_period);
+    RUN_TEST(test_fly_wander_step_is_the_geometric_mean_of_dt_and_the_reference_period);
+    RUN_TEST(test_fly_wander_per_second_does_not_depend_on_the_frame_rate);
     RUN_TEST(test_fly_halo_is_half_at_its_radius_and_negligible_at_reach);
     RUN_TEST(test_fly_light_is_dark_when_off_and_whitens_at_full_flash);
     RUN_TEST(test_fireflies_are_not_too_dark_to_see);

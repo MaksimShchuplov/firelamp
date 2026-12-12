@@ -47,13 +47,12 @@ void buildHeatPalette() {
 //  BRIGHTNESS
 // =============================================================================
 
+// Only records the scale: LEDTask hands appliedRaw to ShowTask with each frame,
+// and ShowTask applies it. FastLED's own brightness and dither state must not be
+// written from here, FastLED.show() may be running in ShowTask at this moment.
 void applyBrightness() {
     const uint8_t raw = brightToRaw(uiBright.load(std::memory_order_relaxed));
-    if (raw != appliedRaw) {
-        appliedRaw = raw;
-        FastLED.setBrightness(raw);
-        FastLED.setDither(raw < BRIGHT_DITHER_ON ? DISABLE_DITHER : BINARY_DITHER);
-    }
+    if (raw != appliedRaw) appliedRaw = raw;
 }
 
 void setBright(int v) {
@@ -62,7 +61,7 @@ void setBright(int v) {
         uiBright   = (uint8_t)v;
         markDirty();
         // applyBrightness() is called at the top of fireEffect() on Core 0,
-        // so the change takes effect within one frame (~25 ms) without
+        // so the change takes effect with the next frame (~25 ms) without
         // crossing core boundaries into FastLED's global state.
     }
 }
@@ -93,13 +92,14 @@ void recalcCooling() {
 }
 
 void updatePowerCalc() {
-    // leds[] is written by Core 0 without synchronisation; readings from Core 1
-    // may reflect a partially-rendered frame. Acceptable for display — do NOT add
-    // a mutex here as it would stall LEDTask.
+    // ledsOut[], the frame on the strip, not leds[]: that one is mid-render for
+    // most of a frame. LEDTask copies into ledsOut[] without synchronisation, so
+    // a reading from Core 1 may straddle two frames. Acceptable for display — do
+    // NOT add a mutex here as it would stall LEDTask.
     // Derive from uiBright, not appliedRaw: Core 1 calls this immediately after
     // setBright(), one frame before Core 0 stores the new appliedRaw, so reading
     // the atomic would report the previous brightness's wattage.
-    const float req = (float)calculate_unscaled_power_mW(leds, NUM_LEDS)
+    const float req = (float)calculate_unscaled_power_mW(ledsOut, NUM_LEDS)
                       * ((float)brightToRaw(uiBright.load(std::memory_order_relaxed)) / 255.0f)
                       / 1000.0f;
     const float cap = ((float)PSU_VOLTS * (float)PSU_MAX_MA) / 1000.0f;
@@ -108,15 +108,21 @@ void updatePowerCalc() {
     lastPowerCalc = millis();
 }
 
+// FastLED.clear() would clear ledsOut[], the frame ShowTask may be sending.
+static void clearFrame() {
+    fill_solid(leds, NUM_LEDS, CRGB::Black);
+}
+
 void fireEffect() {
     // Core 0 only. Reset by every frame the fire does not draw; see fireBlendStep().
     static uint16_t fireFrames = 0;
 
     // Checked first: a pending self-restart must win over every other render
     // mode so the strip is dark before the reset, whatever else is in flight.
-    if (isBlanking.load(std::memory_order_relaxed)) {
+    // seq_cst, unlike the other mode flags: see blankStripForRestart().
+    if (isBlanking.load()) {
         fireFrames = 0;
-        FastLED.clear();
+        clearFrame();
         return;
     }
 
@@ -129,7 +135,7 @@ void fireEffect() {
         int t = millis() / BOOT_ROW_ADVANCE_MS;
         int rowsToFill = (t >= ROWS) ? ROWS : t;
         
-        FastLED.clear();
+        clearFrame();
         for (int y = 0; y < rowsToFill; y++) {
             const int base = (ROWS - 1 - y) * COLUMNS;
             for (int x = 0; x < COLUMNS; x++) {
@@ -148,7 +154,7 @@ void fireEffect() {
         const Rgb8    t      = heatRamp(theme, OTA_BAR_TIP_T192);
         const CRGB    fill(f.r, f.g, f.b);
         fireFrames = 0;
-        FastLED.clear();
+        clearFrame();
         for (int y = 0; y < filled; y++) {
             const int base = (ROWS - 1 - y) * COLUMNS;
             for (int x = 0; x < COLUMNS; x++) leds[base + x] = fill;
@@ -163,7 +169,7 @@ void fireEffect() {
         return;
     }
 
-    applyBrightness();  // runs on Core 0, safe alongside FastLED.show()
+    applyBrightness();
 
     // The other effects share brightness, theme and the overlays above. The fire
     // state below just pauses, so switching back resumes the same flames, and
@@ -234,13 +240,32 @@ void fireEffect() {
 // bootloader window — a current peak at the exact moment the ESP re-initialises.
 // On a PSU sized below that draw the rail collapses, the ESP browns out, and the
 // still-latched frame makes it repeat: a self-sustaining reset loop that only a
-// power cycle clears. Drive the strip dark and let LEDTask push the black frame
-// before handing control to ESP.restart().
+// power cycle clears. Drive the strip dark and wait until LEDTask reports
+// black frames sent before handing control to ESP.restart().
+//
+// A fixed wait is not enough: with an effect running, the frame being sent and
+// one more already rendered both go out before the first black one. LEDTask sets
+// stripBlanked only after BLANK_ACK_FRAMES black frames in a row have each been
+// shown to the end with nothing else in flight (two, not one: see config.h).
+// The order here matters: the request first, then the reset of the
+// acknowledgement. Those two stores, LEDTask's store of the acknowledgement and
+// fireEffect()'s load of the request are seq_cst so that the order holds across
+// the cores. A stripBlanked seen true after that reset was stored after
+// the request, and the next frame LEDTask renders loads isBlanking later still,
+// so the strip is dark at the acknowledgement and every frame after it is black.
+// Reset first, an acknowledgement left over from a cancelled request (a failed
+// portal upload, network.cpp) could slip in between and be followed by a lit frame.
 void blankStripForRestart() {
     if (!ledTaskHandle) {          // LEDTask never started — safe to drive directly
         FastLED.clear(true);
         return;
     }
-    isBlanking.store(true, std::memory_order_relaxed);
-    delay(BLANK_SETTLE_MS);        // several LEDTask frames at ~40 FPS
+    isBlanking.store(true);
+    stripBlanked.store(false);
+    const uint32_t asked = millis();
+    while (!stripBlanked.load() && millis() - asked < BLANK_TIMEOUT_MS) delay(1);
+    // The acknowledgement comes when the last bit is out; the strip takes the
+    // frame over only after this much quiet line, which a reset must not disturb.
+    // Whatever LEDTask sends in the meantime is black as well.
+    delayMicroseconds(STRIP_LATCH_US);
 }

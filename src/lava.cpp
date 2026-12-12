@@ -20,5 +20,6 @@ void lavaEffect() {
 
     Rgb8 *frame = effectFrame();
     lavaRender(b, LAVA_BLOBS, s_t, uiTheme.load(std::memory_order_relaxed), frame);
-    for (int i = 0; i < NUM_LEDS; i++) nblend(leds[i], CRGB(frame[i].r, frame[i].g, frame[i].b), LAVA_BLEND);
+    const uint8_t blend = blendForDt(LAVA_BLEND, dt, msToSeconds(LAVA_REF_MS));
+    for (int i = 0; i < NUM_LEDS; i++) nblend(leds[i], CRGB(frame[i].r, frame[i].g, frame[i].b), blend);
 }

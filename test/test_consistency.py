@@ -484,7 +484,7 @@ def test_debug_sends_every_field_the_api_table_names():
     arch = (_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
     row = re.search(r"^\| `GET /debug` \|.*$", arch, re.M).group(0)
     fields = re.findall(r"`([a-z_]+)`", row)
-    assert {"led_stack_free", "loop_stack_free", "render_us", "show_us", "frame_us",
+    assert {"led_stack_free", "show_stack_free", "loop_stack_free", "render_us", "show_us", "frame_us",
             "fps", "render_us_fx", "render_peak_us"} <= set(fields)
     body = _debug_handler()
     for field in fields:
@@ -621,5 +621,132 @@ def test_every_frame_the_fire_does_not_draw_restarts_its_warm_up():
         assert block is not None, "an early return outside a branch skips the fire step for good"
         assert re.search(r"\bfireFrames\s*=\s*0;", block), \
             "fireEffect(): a branch returning before the fire step does not reset fireFrames:\n" + block[:200]
-    for renderer in ("FastLED.clear()", "lavaEffect()", "auroraEffect()", "firefliesEffect()"):
+    for renderer in ("clearFrame()", "lavaEffect()", "auroraEffect()", "firefliesEffect()"):
         assert renderer in body[:step], renderer
+
+
+# ===========================================================================
+# Render / show overlap. LEDTask renders into leds[] while ShowTask sends
+# ledsOut[] through FastLED. The rules below are what keeps the two apart;
+# none of them can be exercised without the hardware.
+# ===========================================================================
+
+def _code(name):
+    return re.sub(r"//[^\n]*", "", _src(name))
+
+
+_FASTLED_CALL = re.compile(r"\bFastLED\.\w+(?=\s*[<(])")
+
+
+def test_fastled_is_driven_only_by_show_task_after_setup():
+    # FastLED.show() reads the scale and rewrites the dither mode while LEDTask
+    # is rendering, and FastLED.clear() clears the registered array, the frame
+    # being sent: one FastLED call in the render path is a race or a black flash.
+    allowed = {
+        "main.cpp": ("static void showTask(void *)", "void setup()"),
+        "boot.cpp": ("static void blankStripBeforeParking()",),
+        "fire.cpp": ("void blankStripForRestart()",),
+    }
+    for path in sorted((_ROOT / "src").glob("*.cpp")):
+        code = _code(path.name)
+        for signature in allowed.get(path.name, ()):
+            body = _fn_body(code, signature)
+            assert _FASTLED_CALL.search(body), "%s: %s no longer drives FastLED" % (path.name, signature)
+            code = code.replace(body, "")
+        assert not _FASTLED_CALL.findall(code), "%s: FastLED called outside ShowTask / setup" % path.name
+    # The one call left in fire.cpp is the fallback for a lamp with no LEDTask.
+    blank = _fn_body(_code("fire.cpp"), "void blankStripForRestart()")
+    assert _FASTLED_CALL.findall(blank) == ["FastLED.clear"]
+    assert blank.index("if (!ledTaskHandle)") < blank.index("FastLED.clear(true)")
+    assert blank.index("return;") < blank.index("isBlanking.store(true)")
+
+
+def test_the_strip_is_registered_as_leds_out_and_rendered_as_leds():
+    registered = re.findall(r"FastLED\.addLeds<[^>]*>\((\w+),", _code("main.cpp") + _code("boot.cpp"))
+    assert registered == ["ledsOut", "ledsOut"], registered
+    for name in ("fire.cpp", "lava.cpp", "aurora.cpp", "fireflies.cpp"):
+        code = _code(name)
+        uses = [line.strip() for line in code.splitlines() if "ledsOut" in line]
+        assert all("calculate_unscaled_power_mW(ledsOut, NUM_LEDS)" in u for u in uses), \
+            "%s: render code may only read ledsOut[], for the power estimate: %r" % (name, uses)
+    task = _fn_body(_code("main.cpp"), "static void ledTask(void *)")
+    # Copy only once the previous frame is out, then hand over.
+    assert task.index("if (showing) awaitShow(stats);") < task.index("memcpy(ledsOut, leds, sizeof(ledsOut));") \
+        < task.index("xTaskNotifyGive(showTaskHandle);")
+    assert "showing = frameOverlapsShow(fxSlot);" in task
+    # A hung transmission must leave LEDTask blocked, so its watchdog fires.
+    assert "xSemaphoreTake(s_showDone, portMAX_DELAY);" in _fn_body(_code("main.cpp"), "static void awaitShow(")
+    assert task.index("esp_task_wdt_reset();") < task.index("vTaskDelay(pdMS_TO_TICKS(1));")
+
+
+def test_show_task_outranks_led_task_on_the_same_core():
+    assert _define("SHOWTASK_PRIORITY") > _define("LEDTASK_PRIORITY") >= 1
+    setup = _code("main.cpp")[_code("main.cpp").index("void setup()"):]
+    show = re.search(r'xTaskCreatePinnedToCore\(showTask, "ShowTask", SHOWTASK_STACK_BYTES, NULL,\s*'
+                     r'SHOWTASK_PRIORITY, &showTaskHandle, (\d)\)', setup)
+    led = re.search(r'xTaskCreatePinnedToCore\(ledTask, "LEDTask", LEDTASK_STACK_BYTES, NULL,\s*'
+                    r'LEDTASK_PRIORITY, &ledTaskHandle, (\d)\)', setup)
+    assert show and led and show.group(1) == led.group(1) == "0"
+    assert show.start() < led.start(), "LEDTask notifies ShowTask from its first frame"
+    # The first show stays in setup(), on Core 1: that is where the driver allocates its interrupt.
+    assert setup.index("FastLED.clear(true);") < show.start()
+    assert _define("SHOWTASK_STACK_BYTES") >= 4096
+    assert _define("STRIP_LATCH_US") >= 280, "WS2812B reset time"
+
+
+def test_only_a_frame_that_follows_an_overlapped_one_is_held_for_the_latch_gap():
+    # A frame shown without overlap follows the previous show by LEDTask's tick
+    # delay and its render, as it always did. Held for the gap as well, a fire
+    # frame can miss the next tick: 1 ms more on its period, a slower fire.
+    show = _fn_body(_code("main.cpp"), "static void showTask(void *)")
+    gap = re.search(r"if \(s_showLatchGap\)\s*while \(micros\(\) - s_showEndUs < STRIP_LATCH_US\) \{\}", show)
+    assert gap, "the latch gap must depend on s_showLatchGap"
+    assert show.count("STRIP_LATCH_US") == 1
+    assert show.index("ulTaskNotifyTake(") < gap.start() < show.index("FastLED.show(scale);")
+    task = _fn_body(_code("main.cpp"), "static void ledTask(void *)")
+    # `showing` still describes the previous frame where the flag is taken from it.
+    assert task.index("if (showing) awaitShow(stats);") < task.index("s_showLatchGap = showing;") \
+        < task.index("xTaskNotifyGive(showTaskHandle);") < task.index("showing = frameOverlapsShow(fxSlot);")
+    assert _code("main.cpp").count("s_showLatchGap =") == 1
+
+
+def test_restart_blanking_waits_for_the_black_frame_in_the_safe_order():
+    blank = _fn_body(_code("fire.cpp"), "void blankStripForRestart()")
+    # Request, then reset the acknowledgement, both seq_cst (see the comment there).
+    assert blank.index("isBlanking.store(true);") < blank.index("stripBlanked.store(false);") \
+        < blank.index("while (!stripBlanked.load() && millis() - asked < BLANK_TIMEOUT_MS)")
+    # The last bit being out is not the frame being latched: no reset before the strip has taken it over.
+    assert blank.index("while (!stripBlanked.load()") < blank.index("delayMicroseconds(STRIP_LATCH_US);")
+    assert "if (isBlanking.load()) {" in _fire_effect_body()
+    task = _fn_body(_code("main.cpp"), "static void ledTask(void *)")
+    ack = task.index("if (blackRun >= BLANK_ACK_FRAMES) stripBlanked.store(true);")
+    serial = task.index("if (!showing) {")
+    judged = task.index("sentBlack = isBlanking.load(std::memory_order_relaxed) && stripIsDark();")
+    assert serial < task.index("awaitShow(stats);", serial) < judged < task.index("}", judged) \
+        < task.index("blackRun = blackFrameRun(blackRun, sentBlack);") < ack, \
+        "the acknowledgement must follow the completed show of black frames sent without overlap"
+    # Every frame is counted, so an overlapped (lit) frame breaks the run too.
+    assert task.index("bool sentBlack = false;") < serial
+    assert _src("main.cpp").count("stripBlanked.store(") == 1
+    # One black frame can be cut short by the driver and still be reported sent.
+    assert _define("BLANK_ACK_FRAMES") >= 2
+    # Shows in the worst case: the one in flight, the frame already rendered, the black ones.
+    frame_ms = 800 * 24 * 1.25e-3 + 1
+    assert _define("BLANK_TIMEOUT_MS") >= 2 * (2 + _define("BLANK_ACK_FRAMES")) * frame_ms
+    for name in ("ota.cpp", "flash.cpp", "handlers.cpp"):
+        code = _code(name)
+        blanked = code.index("blankStripForRestart();")
+        assert blanked < code.index("ESP.restart();", blanked)
+
+
+def test_each_effect_rescales_its_blend_from_its_own_reference_period():
+    for name, prefix in (("lava.cpp", "LAVA"), ("aurora.cpp", "AURORA"), ("fireflies.cpp", "FLY")):
+        code = _code(name)
+        assert "frameDt(now, s_last, %s_DT_MAX)" % prefix in code
+        assert "blendForDt(%s_BLEND, dt, msToSeconds(%s_REF_MS))" % (prefix, prefix) in code
+        assert not re.search(r"nblend\([^;]*_BLEND\)", code), "%s: constant per-frame blend" % name
+        ref = _define(prefix + "_REF_MS")
+        # Render + show at the protocol's 24 ms; below that the strip cannot go.
+        assert 25 <= ref < 1000 * 0.1, "%s_REF_MS must be a serial frame period under *_DT_MAX" % prefix
+    assert "msToSeconds(FLY_REF_MS)" in _fn_body(_src("firefly_math.h"), "inline float flyWanderDt(float dt)")
+    assert "FLY_TURN * turn * flyWanderDt(dt)" in _src("firefly_math.h")
