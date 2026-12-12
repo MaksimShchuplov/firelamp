@@ -252,6 +252,11 @@ function loadUI(options) {
   function makeApi() {
   const ui = {
     ctx,
+    // Top-level let/const live in the context's global lexical scope, not on ctx,
+    // so script globals are read by evaluating their name inside the context.
+    scope: new Proxy({}, {
+      get: (_, k) => (typeof k === 'string' && /^[A-Za-z_$][\w$]*$/.test(k) ? vm.runInContext(k, ctx) : undefined),
+    }),
     clock,
     dom,
     el: id => dom.document.getElementById(id),

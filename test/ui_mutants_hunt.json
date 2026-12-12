@@ -2,80 +2,80 @@
  {
   "id": "state/pause-no-seq-bump",
   "area": "state",
-  "file": "js/state.js",
-  "find": "pollPaused=true;pullSeq++;",
-  "replace": "pollPaused=true;",
-  "why": "A poll that was in flight when OTA or Surprise Me started is still applied, or counts as a failure. A slow lamp (2 earlier timeouts) then shows a false 'Lamp not responding' banner during Surprise or OTA, which is the exact problem pausePoll exists to prevent."
+  "file": "js/poll.js",
+  "find": "  pollSeq++;\n",
+  "replace": "",
+  "why": "A poll that was in flight when OTA started is still applied, or counts as a failure. A slow lamp (2 earlier timeouts) then shows a false 'Lamp not responding' banner during OTA, which is the exact problem pausePoll exists to prevent."
  },
  {
   "id": "state/catch-no-seq-guard",
   "area": "state",
-  "file": "js/state.js",
-  "find": "clearTimeout(to);if(seq<pullSeq)return;pullFails++",
-  "replace": "clearTimeout(to);pullFails++",
-  "why": "A poll that has been superseded or paused still counts as a failure when it times out, so the false offline banner appears during Surprise Me or OTA, or after fewer than 3 real consecutive failures."
+  "file": "js/poll.js",
+  "find": "    if (seq < pollSeq) return;\n",
+  "replace": "",
+  "why": "A poll that has been superseded or paused still counts as a failure when it times out, so the false offline banner appears during OTA, or after fewer than 3 real consecutive failures."
  },
  {
   "id": "state/applyState-no-banner-clear",
   "area": "state",
   "file": "js/state.js",
-  "find": "pullFails=0;hideOffline();\n  var ae",
-  "replace": "var ae",
-  "why": "After the lamp comes back, tapping a preset, Surprise, Reset or a theme succeeds but 'Lamp not responding' stays up until the next poll. pullFails also stays at 2-3, so one later hiccup brings the banner straight back."
+  "find": "  pollFails = 0;\n  hideOffline();\n",
+  "replace": "",
+  "why": "After the lamp comes back, tapping a preset, Reset or a theme succeeds but 'Lamp not responding' stays up until the next poll. pollFails also stays at 2-3, so one later hiccup brings the banner straight back."
  },
  {
   "id": "state/resume-keeps-paused-flag",
   "area": "state",
-  "file": "js/state.js",
-  "find": "pollPaused=false;",
-  "replace": "",
-  "why": "After one Surprise Me or a failed OTA, returning to the tab never refreshes right away. The user sees stale sliders for up to 5 s for the rest of the session."
+  "file": "js/poll.js",
+  "find": "clearInterval(pollTimer);\n  pollPaused = false;",
+  "replace": "clearInterval(pollTimer);",
+  "why": "After a failed OTA, returning to the tab never refreshes right away. The user sees stale sliders for up to 5 s for the rest of the session."
  },
  {
   "id": "state/w-truthy",
   "area": "state",
   "file": "js/state.js",
-  "find": "if(x.w!=null)",
-  "replace": "if(x.w)",
+  "find": "if (s.w != null)",
+  "replace": "if (s.w)",
   "why": "After brightness is set to 0 (or MQTT OFF), the power readout keeps showing the last non-zero wattage, e.g. 12.3 W, for a lamp that is off."
  },
  {
   "id": "state/th-truthy",
   "area": "state",
   "file": "js/state.js",
-  "find": "if(x.th!==undefined)pth(x.th)",
-  "replace": "if(x.th)pth(x.th)",
+  "find": "if (s.th !== undefined) applyTheme",
+  "replace": "if (s.th) applyTheme",
   "why": "When another client, MQTT/Home Assistant, Reset or a preset switches the lamp back to Fire, this page keeps highlighting the old theme and keeps the old ambient colours."
  },
  {
   "id": "state/upd-zero-shows",
   "area": "state",
   "file": "js/state.js",
-  "find": "if(x.upd&&",
-  "replace": "if(x.upd!==undefined&&",
+  "find": "if (s.upd && ",
+  "replace": "if (s.upd !== undefined && ",
   "why": "'● Update available' shows on every page load even when the firmware is current."
  },
  {
   "id": "state/upd-overwrites-vinfo",
   "area": "state",
   "file": "js/state.js",
-  "find": "if(!vi.textContent){vi.style.color",
-  "replace": "if(true){vi.style.color",
+  "find": "!info.textContent",
+  "replace": "true",
   "why": "Within 5 s of a check, the version comparison line ('Current: x → GitHub: y') is replaced by the generic amber badge, so the user loses the version info right when deciding whether to install."
  },
  {
   "id": "state/upd-ignores-chk-disabled",
   "area": "state",
   "file": "js/state.js",
-  "find": "if(x.upd&&!document.getElementById('chk').disabled)",
-  "replace": "if(x.upd)",
+  "find": "if (s.upd && !$('chk').disabled)",
+  "replace": "if (s.upd)",
   "why": "During a check the amber badge flashes in. When /checkupdate answers it overwrites the text but not the colour, so 'Current: x → GitHub: y' is left in amber (#fbbf24) instead of the normal colour."
  },
  {
   "id": "state/upd-color-dropped",
   "area": "state",
   "file": "js/state.js",
-  "find": "vi.style.color='#fbbf24';",
+  "find": "info.style.color = '#fbbf24';",
   "replace": "",
   "why": "The update badge appears in the default grey and is easy to miss, so the 'silent badge' no longer draws attention."
  },
@@ -83,7 +83,7 @@
   "id": "state/pb-off-toggle-noforce",
   "area": "state",
   "file": "js/state.js",
-  "find": "classList.toggle('off',n===0)",
+  "find": "classList.toggle('off', n === 0)",
   "replace": "classList.toggle('off')",
   "why": "Every brightness input or poll flips the 'off' styling, so the page flickers between lit and dimmed while dragging and shows the wrong state at rest."
  },
@@ -91,279 +91,279 @@
   "id": "state/dynDesc-wrong-id",
   "area": "state",
   "file": "js/state.js",
-  "find": "dynDesc(se.id,n)",
-  "replace": "dynDesc(ve.id,n)",
-  "why": "The description under every slider ('Off', 'Very dim', 'Tall flames', ...) never updates from slider moves, polls, presets or Surprise."
+  "find": "describeSlider(slider.id, n)",
+  "replace": "describeSlider(valueEl.id, n)",
+  "why": "The description under every slider ('Off', 'Very dim', 'Tall flames', ...) never updates from slider moves, polls or presets."
  },
  {
   "id": "state/guard-c-checks-sb",
   "area": "state",
   "file": "js/state.js",
-  "find": "if(x.c!==undefined&&ae!==sc)",
-  "replace": "if(x.c!==undefined&&ae!==sb)",
+  "find": "focused !== $('sc')",
+  "replace": "focused !== $('sb')",
   "why": "On Chrome/Firefox or with the keyboard, a focused contrast slider is overwritten by the poll. For example, the user adjusts with the arrow keys, pauses for more than 1 s while /setc is still queued on the single-threaded ESP, and the thumb jumps back."
  },
  {
   "id": "state/guard-b-dropped",
   "area": "state",
   "file": "js/state.js",
-  "find": "if(x.b!==undefined&&ae!==sb)",
-  "replace": "if(x.b!==undefined)",
+  "find": "if (s.b !== undefined && focused !== $('sb'))",
+  "replace": "if (s.b !== undefined)",
   "why": "A keyboard or desktop user holding focus on the brightness slider has it rewritten by a poll that lands more than 1 s after their last keypress."
  },
  {
   "id": "state/pth-ar2-typo",
   "area": "state",
   "file": "js/state.js",
-  "find": "s.setProperty('--ar2',t[3])",
-  "replace": "s.setProperty('--ar2',t[2])",
+  "find": "style.setProperty(name, colors[i])",
+  "replace": "style.setProperty(name, colors[name === '--ar2' ? 2 : i])",
   "why": "The ambient glow's second colour stop takes the wrong channel, e.g. Ice theme gets a red component of 230 instead of 8, so the background glow is the wrong hue."
  },
  {
   "id": "state/gate-window-5s",
   "area": "state",
-  "file": "js/state.js",
-  "find": "Date.now()-lastIn<1000",
-  "replace": "Date.now()-lastIn<5000",
+  "file": "js/poll.js",
+  "find": "SLIDER_QUIET_MS = 1000",
+  "replace": "SLIDER_QUIET_MS = 5000",
   "why": "After any slider touch, the next poll is always thrown away, so changes made from another phone or Home Assistant appear about 5 s late."
  },
  {
   "id": "sliders-globals/ssp-no-cleartimeout",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "clearTimeout(t4);",
-  "replace": "",
+  "find": "clearTimeout(timer);",
+  "replace": "if (id !== 'ssp') clearTimeout(timer);",
   "why": "Dragging the Sparking slider sends one HTTP request per input event (dozens per drag) to the single-threaded ESP web server. The /state poll gets delayed, the lamp steps through every intermediate value, and a slow poll can trigger false offline failures."
  },
  {
   "id": "sliders-globals/sbl-no-lastIn",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "var v=sbl.value;lastIn=Date.now();",
-  "replace": "var v=sbl.value;",
+  "find": "lastSliderInput = Date.now();",
+  "replace": "if (id !== 'sbl') lastSliderInput = Date.now();",
   "why": "On a phone, the Blend slider jumps back to its old value right after the user releases it. The lamp receives /setbl?v=200, but the UI shows 50 until the next poll 5 s later."
  },
  {
   "id": "sliders-globals/sco-no-lastIn",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "var v=sco.value;lastIn=Date.now();",
-  "replace": "var v=sco.value;",
+  "find": "lastSliderInput = Date.now();",
+  "replace": "if (id !== 'sco') lastSliderInput = Date.now();",
   "why": "The Cooling slider snaps back to the stale value under the user's finger on touch devices."
  },
  {
   "id": "sliders-globals/sbl-no-clearActive",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "xf('/setbl?v='+v);},120);clearActive();",
-  "replace": "xf('/setbl?v='+v);},120);",
+  "find": "clearActivePreset();\n  });",
+  "replace": "if (id !== 'sbl') clearActivePreset();\n  });",
   "why": "After the user tweaks Blend, the preset button still shows as active and the AI effect name stays on screen, although the lamp no longer matches either."
  },
  {
   "id": "sliders-globals/theme-no-clearActive",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": ".then(applyState).catch(function(){});clearActive();};});",
-  "replace": ".then(applyState).catch(function(){});};});",
+  "find": "sendAndApply(`/settheme?v=${t}`);\n    clearActivePreset();",
+  "replace": "sendAndApply(`/settheme?v=${t}`);",
   "why": "After a theme change, the UI still shows a preset (or an AI effect name) as active although the theme differs from it."
  },
  {
   "id": "sliders-globals/reset-no-clearActive",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "document.getElementById('rst').onclick=function(){xf('/reset').then(function(r){return r.json();}).then(applyState).catch(function(){});clearActive();};",
-  "replace": "document.getElementById('rst').onclick=function(){xf('/reset').then(function(r){return r.json();}).then(applyState).catch(function(){});};",
+  "find": "sendAndApply('/reset');\n  clearActivePreset();",
+  "replace": "sendAndApply('/reset');",
   "why": "After Reset to defaults, the previously loaded preset is still highlighted as active."
  },
  {
   "id": "sliders-globals/theme-index-off-by-one",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "xf('/settheme?v='+t)",
-  "replace": "xf('/settheme?v='+(t+1))",
+  "find": "/settheme?v=${t}",
+  "replace": "/settheme?v=${t + 1}",
   "why": "Tapping Fire selects Ember and tapping Plasma selects Ice. Tapping Ice sends v=4, which the server rejects with 400 {\"error\":\"invalid\"}, so nothing changes."
  },
  {
   "id": "sliders-globals/vib-and",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "(v==min||v==max)",
-  "replace": "(v==min&&v==max)",
+  "find": "v === min || v === max",
+  "replace": "v === min && v === max",
   "why": "Android users lose the haptic tick when any slider reaches its end stop."
  },
  {
   "id": "sliders-globals/sco-vib-wrong-min",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "vib(+sco.value,20,150)",
-  "replace": "vib(+sco.value,0,150)",
-  "why": "No haptic feedback at the Cooling slider's minimum. The python consistency suite catches this; the behaviour suite does not."
+  "find": "bindSlider('sco', applyCooling, '/setco', 20, 150)",
+  "replace": "bindSlider('sco', applyCooling, '/setco', 0, 150)",
+  "why": "No haptic feedback at the Cooling slider's minimum. The python consistency suite also catches this (bindSlider bounds vs config.h)."
  },
  {
   "id": "sliders-globals/ssp-no-live-label",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "psp(+ssp.value);",
-  "replace": "",
+  "find": "apply(+slider.value);",
+  "replace": "if (id !== 'ssp') apply(+slider.value);",
   "why": "While dragging Sparking, the number and description next to it do not change, so the user cannot see what value they are choosing."
  },
  {
   "id": "sliders-globals/sc-calls-pb",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "pc(+sc.value);",
-  "replace": "pb(+sc.value);",
+  "find": "apply(+slider.value);",
+  "replace": "(id === 'sc' ? applyBright : apply)(+slider.value);",
   "why": "Dragging Contrast moves the Brightness slider and label instead (contrast 0 even greys the page out as 'off'), and the Contrast label does not update. The UI then disagrees with the lamp."
  },
  {
   "id": "sliders-globals/reset-no-catch",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "then(applyState).catch(function(){});clearActive();};\n",
-  "replace": "then(applyState);clearActive();};\n",
+  "find": "sendAndApply('/reset');",
+  "replace": "csrfFetch('/reset').then(r => r.json()).then(applyState);",
   "why": "Nothing changes on screen. The only effect is an 'Uncaught (in promise)' console error when the lamp is unreachable. Low severity, but observable through the unhandledrejection event."
  },
  {
   "id": "ota/never-online-no-timeout",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "if(n>10){showOtaError",
-  "replace": "if(n>100){showOtaError",
+  "find": "if (n > 10) failOta",
+  "replace": "if (n > 100) failOta",
   "why": "When the ESP-side download fails right after sending 200 (lamp keeps running the old firmware and never reboots), the UI sits on 'Rebooting...' with every control disabled and polling paused for ~5 minutes instead of ~38 s."
  },
  {
   "id": "ota/offline-cap-raised",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "if(n>20){showOtaError",
-  "replace": "if(n>200){showOtaError",
+  "find": "if (n > 20) failOta",
+  "replace": "if (n > 200) failOta",
   "why": "If the lamp never comes back (bricked, rolled back onto a different IP, power cut), the page stays on 'Lamp rebooting...' with controls disabled for ~10 minutes instead of ~68 s before telling the user to refresh."
  },
  {
   "id": "ota/interval-1s",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "},3000);\n  }",
-  "replace": "},1000);\n  }",
+  "find": "}, 3000);\n  }",
+  "replace": "}, 1000);\n  }",
   "why": "Every normal OTA (35 s flash + reboot) ends with the false 'Lamp not responding. Refresh manually.' error instead of the automatic success/reload; the 1 s interval with a 2 s abort also leaves two probes in flight at once."
  },
  {
   "id": "ota/no-cleartimeout-then",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "then(function(r){clearTimeout(to);return r.json();})",
-  "replace": "then(function(r){return r.json();})",
-  "why": "Narrow: a slow /info body during download is treated as 'went offline', so later old-firmware answers can raise a premature 'Update failed'. Not reachable with the harness's instant Response bodies, and unlikely on a LAN, but not provably a no-op."
+  "find": "clearTimeout(timeout);\n        const data",
+  "replace": "const data",
+  "why": "Narrow: a slow /info body during download is treated as 'went offline' (the 2 s abort fires while res.json() is still reading the body), so later old-firmware answers can raise a premature 'Update failed'. Unlikely on a LAN, but not a no-op."
  },
  {
   "id": "ota/no-clearinterval-success",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "        clearInterval(tid);\n",
-  "replace": "        \n",
+  "find": "clearInterval(rebootTimer);\n        fill",
+  "replace": "fill",
   "why": "Practically none. The reload usually wins, and at worst a redundant /info probe and a second reload are scheduled. The difference shows only as extra network traffic."
  },
  {
   "id": "ota/showerr-no-clearinterval",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "if(tid)clearInterval(tid);pfil",
-  "replace": "pfil",
+  "find": "if (rebootTimer) clearInterval(rebootTimer);",
+  "replace": "",
   "why": "After a failed OTA with the old firmware still answering, the page silently stops syncing (no /state polls ever fire, offline banner can never appear). /info keeps being hammered every 3 s and the message and button are rewritten every tick, or flip to 'Lamp not responding' later."
  },
  {
   "id": "ota/uptodate-stays-disabled",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "btn.style.color='#60a5fa';btn.disabled=false;",
-  "replace": "btn.style.color='#60a5fa';",
-  "why": "After one 'Up to date' check the button reads 'Check for Update' but is permanently disabled until page reload. lang.js skips relabelling a disabled chk, so a language switch also leaves it untranslated."
+  "find": "btn.style.color = '#60a5fa';\n        btn.disabled = false;",
+  "replace": "btn.style.color = '#60a5fa';",
+  "why": "After one 'Up to date' check the button reads 'Check for Update' but is permanently disabled until page reload. applyLanguage() skips relabelling a disabled chk, so a language switch also leaves it untranslated."
  },
  {
   "id": "ota/checkfailed-stays-disabled",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "btn.textContent=ru?'Ошибка проверки':'Check failed';btn.disabled=false;",
-  "replace": "btn.textContent=ru?'Ошибка проверки':'Check failed';",
+  "find": "tr('Check failed', 'Ошибка проверки');\n      btn.disabled = false;",
+  "replace": "tr('Check failed', 'Ошибка проверки');",
   "why": "After a failed GitHub check (e.g. transient TLS failure) the user cannot retry without reloading the page."
  },
  {
   "id": "ota/neterr-stays-disabled",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "btn.textContent=ru?'Ошибка сети':'Network error';btn.disabled=false;",
-  "replace": "btn.textContent=ru?'Ошибка сети':'Network error';",
+  "find": "tr('Network error', 'Ошибка сети');\n    btn.disabled = false;",
+  "replace": "tr('Network error', 'Ошибка сети');",
   "why": "One dropped /checkupdate request (WiFi blip) leaves the update button dead until reload."
  },
  {
   "id": "ota/chk-not-in-otaEls",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "'rst','chk','rwifi'",
-  "replace": "'rst','rwifi'",
-  "why": "After any failed OTA the 'Refresh page' button the error tells you to press is disabled and does nothing, because chk is disabled by startOTA (via the dataset path: chk is disabled when Install is clicked) and never re-enabled."
+  "find": "'rst', 'chk', 'rwifi'",
+  "replace": "'rst', 'rwifi'",
+  "why": "After any failed OTA the 'Refresh page' button the error tells you to press is disabled and does nothing, because chk is disabled by startOta (via the dataset path: chk is disabled when Install is clicked) and never re-enabled."
  },
  {
   "id": "ota/update-reject-no-doafter",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "Try again.');},doAfter);",
-  "replace": "Try again.');});",
+  "find": "}, onUpdateAccepted);",
+  "replace": "});",
   "why": "In browsers that surface the ESP's immediate connection close as a network error, the UI freezes on 'Flashing...' forever with all controls disabled and polling paused, even though the lamp updates and reboots fine."
  },
  {
   "id": "ota/resetwifi-wrong-endpoint",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "xf('/resetwifi')",
-  "replace": "xf('/reset')",
+  "find": "csrfFetch('/resetwifi')",
+  "replace": "csrfFetch('/reset')",
   "why": "'Reset WiFi' silently restores all fire parameters to defaults instead of clearing credentials. The lamp never enters FireLamp-Setup mode while the button claims 'Rebooting...'."
  },
  {
   "id": "ota/rwifi-not-disabled",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "b.textContent=ru?'Перезагрузка...':'Rebooting...';b.disabled=true;",
-  "replace": "b.textContent=ru?'Перезагрузка...':'Rebooting...';",
+  "find": "btn.disabled = true;\n      csrfFetch",
+  "replace": "csrfFetch",
   "why": "The button stays live during the reboot, so a second tap reopens the sheet and can fire a second /resetwifi at the restarting lamp."
  },
  {
   "id": "ota/uptime-gt-120",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "d.uptime_s>=120",
-  "replace": "d.uptime_s>120",
+  "find": "data.uptime_s >= 120",
+  "replace": "data.uptime_s > 120",
   "why": "Only at exactly uptime_s==120 with a changed version, where declaring success is arguably correct anyway. No meaningful user impact; this is a pure boundary gap."
  },
  {
   "id": "ota/wentoffline-set-in-then",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "clearTimeout(to);return r.json();}",
-  "replace": "clearTimeout(to);wentOffline=true;return r.json();}",
-  "why": "If the lamp still answers /info for ~15 s after accepting the update (slow download start), the UI declares 'Update failed', stops watching, and then the lamp reboots into the new firmware with no automatic reload. The n>10 never-offline path also becomes dead code."
+  "find": "clearTimeout(timeout);\n        const data",
+  "replace": "clearTimeout(timeout);\n        wentOffline = true;\n        const data",
+  "why": "If the lamp still answers /info for ~15 s after accepting the update (slow download start), the UI declares 'Update failed', stops watching, and then the lamp reboots into the new firmware with no automatic reload. The n > 10 never-offline path also becomes dead code."
  },
  {
   "id": "ota/uptodate-restore-300ms",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "btn.dataset.mode='';},3000);",
-  "replace": "btn.dataset.mode='';},300);",
+  "find": "btn.dataset.mode = '';\n      }, 3000);",
+  "replace": "btn.dataset.mode = '';\n      }, 300);",
   "why": "The 'Up to date ✓' confirmation flashes for 0.3 s, too short to read, so the user cannot tell the check completed."
  },
  {
   "id": "ai-ui/sheet-action-no-hide",
   "area": "ai-ui",
   "file": "js/ui.js",
-  "find": "e.onclick=function(){hideSheet();b.fn();};",
-  "replace": "e.onclick=function(){b.fn();};",
+  "find": "      hideSheet();\n      fn();",
+  "replace": "      fn();",
   "why": "After choosing an action in any sheet (Install, preset Delete or Rename, Reset WiFi) the sheet stays open over the page."
  },
  {
   "id": "ai-ui/sheet-buttons-accumulate",
   "area": "ai-ui",
   "file": "js/ui.js",
-  "find": "c.innerHTML='';",
+  "find": "box.innerHTML = '';",
   "replace": "",
   "why": "Every new sheet also shows the buttons from earlier sheets, including stale actions bound to the old slot or to OTA install."
  },
@@ -371,7 +371,7 @@
   "id": "ai-ui/sheet-dim-no-dismiss",
   "area": "ai-ui",
   "file": "js/ui.js",
-  "find": "document.getElementById('shdim').onclick=hideSheet;",
+  "find": "$('shdim').onclick = hideSheet;",
   "replace": "",
   "why": "Tapping outside the action sheet no longer dismisses it."
  },
@@ -379,15 +379,15 @@
   "id": "ai-ui/sheet-hide-keeps-dim",
   "area": "ai-ui",
   "file": "js/ui.js",
-  "find": "function hideSheet(){document.getElementById('shdim').classList.remove('show');",
-  "replace": "function hideSheet(){",
+  "find": "function hideSheet() {\n  $('shdim').classList.remove('show');",
+  "replace": "function hideSheet() {",
   "why": "After any sheet closes, the dim overlay stays over the whole page and blocks every tap until reload, because clicking the dim calls the same broken hideSheet."
  },
  {
   "id": "ai-ui/sheet-cancel-no-handler",
   "area": "ai-ui",
   "file": "js/ui.js",
-  "find": "cl.onclick=hideSheet;",
+  "find": "cancel.onclick = hideSheet;",
   "replace": "",
   "why": "The Cancel button in every sheet does nothing."
  },
@@ -395,120 +395,120 @@
   "id": "ai-ui/dyndesc-exclusive-upper",
   "area": "ai-ui",
   "file": "js/ui.js",
-  "find": "val<=a[i][1]",
-  "replace": "val<a[i][1]",
+  "find": "value <= hi",
+  "replace": "value < hi",
   "why": "Values on a bucket's upper edge get the wrong description, falling back to bucket 0. For example brightness 25 and 100 both read 'Off'."
  },
  {
   "id": "ai-ui/dyndesc-global-replace",
   "area": "ai-ui",
   "file": "js/ui.js",
-  "find": "sid.replace('s','d')",
-  "replace": "sid.replace(/s/g,'d')",
-  "why": "For 'ssp' the code looks up #ddp, which does not exist, so the null deref throws a TypeError inside ps(). applyState then aborts at sparking, so blend and theme are never applied, and the sparking description never updates."
+  "find": "id.replace('s', 'd')",
+  "replace": "id.replace(/s/g, 'd')",
+  "why": "For 'ssp' the code looks up #ddp, which does not exist, so the null deref throws a TypeError inside applySlider(). applyState then aborts at sparking, so blend and theme are never applied, and the sparking description never updates."
  },
  {
   "id": "ai-ui/dyndesc-ignores-lang",
   "area": "ai-ui",
   "file": "js/ui.js",
-  "find": "r[ru?'ru':'en']",
-  "replace": "r['en']",
+  "find": "const rows = table[lang];",
+  "replace": "const rows = table['en'];",
   "why": "Russian users see every slider description in English."
  },
  {
   "id": "ai-ui/dynall-misses-blend",
   "area": "ai-ui",
   "file": "js/ui.js",
-  "find": "dynDesc('ssp',+ssp.value);dynDesc('sbl',+sbl.value);",
-  "replace": "dynDesc('ssp',+ssp.value);",
+  "find": "['sb', 'sc', 'sco', 'ssp', 'sbl']",
+  "replace": "['sb', 'sc', 'sco', 'ssp']",
   "why": "After switching language, the blend slider's description stays in the old language until the slider moves."
  },
  {
   "id": "presets/active-off-by-one",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "b.classList.toggle('act',i===activePreset);",
-  "replace": "b.classList.toggle('act',i===activePreset+1);",
+  "find": "i === activePreset);",
+  "replace": "i === activePreset + 1);",
   "why": "The highlight lands on the slot after the one the user loaded."
  },
  {
   "id": "presets/delete-keeps-active",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "if(activePreset===s)activePreset=-1;fetchPresets();",
-  "replace": "fetchPresets();",
+  "find": "    if (activePreset === slot) activePreset = -1;\n",
+  "replace": "",
   "why": "A deleted preset's empty '+' button stays highlighted as active."
  },
  {
   "id": "presets/save-success-no-cleartimeout",
   "area": "presets",
   "file": "js/presets.js",
-  "find": ".then(function(){clearTimeout(to);activePreset=slot;",
-  "replace": ".then(function(){activePreset=slot;",
-  "why": "Equivalent since the save bookkeeping was made token-safe. The mutant removes clearTimeout(to) from the success handler, so the 8 s timer still fires after a completed save and calls ac.abort() (a no-op on a settled fetch) and release(). release() clears pendingSlot only if pendingSlot===slot AND editSeq===tok. A second preset edit either targets another slot (pendingSlot!==slot) or reopens the same slot (saveSlot() bumps editSeq, so editSeq!==tok); in both cases the stale timer changes nothing. The failure the entry describes (a stale timer clearing a newer edit) is exactly what that guard prevents, and 'preset-save-releases-other-slot' and 'preset-save-ignores-edit-token' kill the guard itself.",
+  "find": "clearTimeout(timeout);\n    activePreset = slot;",
+  "replace": "activePreset = slot;",
+  "why": "Equivalent since the save bookkeeping was made token-safe. The mutant removes clearTimeout(timeout) from the success handler of savePreset(), so the 8 s timer still fires after a completed save and calls ctrl.abort() (a no-op on a settled fetch) and release(). release() clears editingSlot only if editingSlot === slot AND editSeq === seq. A second preset edit either targets another slot (editingSlot !== slot) or reopens the same slot (editPreset() bumps editSeq, so editSeq !== seq); in both cases the stale timer changes nothing. The failure the entry describes (a stale timer clearing a newer edit) is exactly what that guard prevents, and 'preset-save-releases-other-slot' and 'preset-save-ignores-edit-token' kill the guard itself.",
   "equivalent": true
  },
  {
   "id": "presets/save-uses-pendingSlot-late",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "activePreset=slot;release();fetchPresets();",
-  "replace": "activePreset=pendingSlot;release();fetchPresets();",
+  "find": "activePreset = slot;\n    release();",
+  "replace": "activePreset = editingSlot;\n    release();",
   "why": "If the user opens another slot before the save response arrives, the wrong slot is highlighted (or none if they cancelled)."
  },
  {
   "id": "presets/save-clamp-14",
   "area": "presets",
   "file": "js/presets.js",
-  "find": ".slice(0,15).join('');\n  if(!nm)",
-  "replace": ".slice(0,14).join('');\n  if(!nm)",
+  "find": "clampName($('prename').value.trim())",
+  "replace": "Array.from($('prename').value.trim()).slice(0, 14).join('')",
   "why": "Preset names lose their 15th character even though the firmware stores 15 codepoints."
  },
  {
   "id": "presets/save-no-trim",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "document.getElementById('prename').value.trim()",
-  "replace": "document.getElementById('prename').value",
+  "find": "$('prename').value.trim()",
+  "replace": "$('prename').value",
   "why": "A whitespace-only name is accepted and saved as a blank-looking preset. Leading and trailing spaces also count toward the 15-character limit."
  },
  {
   "id": "presets/save-no-encode",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "'&name='+encodeURIComponent(nm)",
-  "replace": "'&name='+nm",
+  "find": "&name=${encodeURIComponent(name)}",
+  "replace": "&name=${name}",
   "why": "Names containing &, # or + are cut or corrupted: 'R&B' is saved as 'R'."
  },
  {
   "id": "presets/cancel-no-reset",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "function cancelSave(){pendingSlot=-1;",
-  "replace": "function cancelSave(){",
+  "find": "function cancelEdit() {\n  editingSlot = -1;\n",
+  "replace": "function cancelEdit() {\n",
   "why": "If the user presses Escape to cancel and then Enter (the input is still focused), the preset is saved anyway."
  },
  {
   "id": "presets/escape-key-typo",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "if(e.key==='Escape')cancelSave();",
-  "replace": "if(e.key==='Esc')cancelSave();",
+  "find": "e.key === 'Escape'",
+  "replace": "e.key === 'Esc'",
   "why": "Escape does not close the preset-name box."
  },
  {
   "id": "presets/skipclick-window-short",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "skipClick=false;},400);",
-  "replace": "skipClick=false;},40);",
+  "find": "skipClick = false; }, 400);",
+  "replace": "skipClick = false; }, 40);",
   "why": "On browsers or devices where the synthetic click arrives more than 40 ms after touchend, one tap loads the preset twice."
  },
  {
   "id": "presets/touchmove-no-cancel",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "b.addEventListener('touchmove',function(){if(pt){clearTimeout(pt);pt=null;}},{passive:true});",
+  "find": "  btn.addEventListener('touchmove', cancelPress, {passive: true});\n",
   "replace": "",
   "why": "On iOS, which sends touchmove but no touchcancel during a scroll, a swipe that starts on a preset pops the action sheet or name box mid-scroll."
  },
@@ -516,7 +516,7 @@
   "id": "presets/mouseleave-no-cancel",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "b.addEventListener('mouseleave',function(){if(pt){clearTimeout(pt);pt=null;}});",
+  "find": "  btn.addEventListener('mouseleave', cancelPress);\n",
   "replace": "",
   "why": "On desktop, pressing a preset and dragging off it still opens the long-press sheet."
  },
@@ -524,47 +524,47 @@
   "id": "presets/onend-no-null",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "if(pt){clearTimeout(pt);pt=null;activate();}",
-  "replace": "if(pt){clearTimeout(pt);activate();}",
+  "find": "if (cancelPress()) loadOrEdit();",
+  "replace": "if (pressTimer) { clearTimeout(pressTimer); loadOrEdit(); }",
   "why": "After one click, releasing any later drag over that preset reloads it."
  },
  {
   "id": "presets/load-no-ok-check",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "if(!r.ok)throw new Error('http_'+r.status);return r.json();",
-  "replace": "return r.json();",
+  "find": "      if (!res.ok) throw new Error(`http_${res.status}`);\n",
+  "replace": "",
   "why": "Tapping a preset that was deleted from another device highlights it as loaded, keeps its stale name and never refreshes the list."
  },
  {
   "id": "presets/load-no-active",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "applyState(x);activePreset=s;updPresetBtns();",
-  "replace": "applyState(x);updPresetBtns();",
+  "find": "applyState(await res.json());\n      activePreset = slot;\n",
+  "replace": "applyState(await res.json());\n",
   "why": "The loaded preset is never highlighted."
  },
  {
   "id": "presets/empty-tap-no-save",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "applyState(x);activePreset=s;updPresetBtns();}).catch(function(){fetchPresets();});}else saveSlot(s);}",
-  "replace": "applyState(x);activePreset=s;updPresetBtns();}).catch(function(){fetchPresets();});}}",
+  "find": "async function loadOrEdit() {\n    if (!presets[slot]?.name) {\n      editPreset(slot);\n",
+  "replace": "async function loadOrEdit() {\n    if (!presets[slot]?.name) {\n",
   "why": "Tapping an empty '+' slot does nothing, so the user cannot save a preset with a tap."
  },
  {
   "id": "presets/import-slot-gt8",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "pr.slot>7",
-  "replace": "pr.slot>8",
+  "find": "pr.slot > PRESET_COUNT - 1",
+  "replace": "pr.slot > PRESET_COUNT",
   "why": "An out-of-range import entry is sent to the lamp. The firmware rejects it with 400, so the only harm is a wasted request that briefly blocks the single-threaded web server."
  },
  {
   "id": "presets/import-slot-negative-allowed",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "pr.slot<0||",
+  "find": "pr.slot < 0 || ",
   "replace": "",
   "why": "A request with an invalid slot is sent to the lamp. The firmware rejects it, so this is a wasted request with no data change."
  },
@@ -572,71 +572,71 @@
   "id": "presets/import-key-missing-th",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "['b','c','co','sp','bl','th','fx'].forEach(",
-  "replace": "['b','c','co','sp','bl','fx'].forEach(",
+  "find": "'bl', 'th', 'fx']",
+  "replace": "'bl', 'fx']",
   "why": "Imported presets lose their colour theme and are saved with the live theme instead."
  },
  {
   "id": "presets/import-parallel",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "q=q.then(function(){return xf(u).catch(function(){});});",
-  "replace": "q=Promise.all([q,xf(u).catch(function(){})]);",
+  "find": "queue = queue.then(() => csrfFetch(url).catch(() => {}));",
+  "replace": "queue = Promise.all([queue, csrfFetch(url).catch(() => {})]);",
   "why": "All saves hit the single-threaded ESP32 WebServer at once, so some requests time out or are dropped and presets are missing after import."
  },
  {
   "id": "presets/import-no-catch-inner",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "return xf(u).catch(function(){});",
-  "replace": "return xf(u);",
+  "find": "queue.then(() => csrfFetch(url).catch(() => {}))",
+  "replace": "queue.then(() => csrfFetch(url))",
   "why": "One failed save aborts every remaining slot in the import, with no error shown."
  },
  {
   "id": "presets/import-no-clear-value",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "var f=this.files[0];this.value='';",
-  "replace": "var f=this.files[0];",
+  "find": "  input.value = '';\n",
+  "replace": "",
   "why": "Re-importing the same file, for example after a failed or partial import, silently does nothing."
  },
  {
   "id": "presets/export-wrong-endpoint",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "fetch('/getpresets').then(r=>r.json()).then(function(d){\n    var a",
-  "replace": "fetch('/state').then(r=>r.json()).then(function(d){\n    var a",
+  "find": "fetch('/getpresets').then(r => r.json()).then(data => {\n    const link",
+  "replace": "fetch('/state').then(r => r.json()).then(data => {\n    const link",
   "why": "Export downloads the live lamp state instead of the presets, so the exported file cannot be imported back."
  },
  {
   "id": "presets/export-revoke-immediate",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "setTimeout(function(){URL.revokeObjectURL(a.href);},2000);",
-  "replace": "URL.revokeObjectURL(a.href);",
+  "find": "setTimeout(() => URL.revokeObjectURL(link.href), 2000);",
+  "replace": "URL.revokeObjectURL(link.href);",
   "why": "In Firefox and Safari the download fails or saves an empty file because the blob URL is revoked before the download starts."
  },
  {
   "id": "presets/fetchpresets-no-updbtns",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "presets=d;updPresetBtns();",
-  "replace": "presets=d;",
+  "find": "presets = data;\n    renderPresets();\n",
+  "replace": "presets = data;\n",
   "why": "After page load all buttons stay unlabelled, so saved presets are invisible until some other action redraws them."
  },
  {
   "id": "presets/saveslot-index-off",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "(ru?'Пресет ':'Preset ')+(s+1)",
-  "replace": "(ru?'Пресет ':'Preset ')+s",
+  "find": "${slot + 1}",
+  "replace": "${slot}",
   "why": "Default names are off by one ('Preset 0' for the first slot)."
  },
  {
   "id": "presets/dosave-no-pending-guard",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "if(pendingSlot<0)return;\n",
+  "find": "  if (editingSlot < 0) return;\n",
   "replace": "",
   "why": "Enter after cancelling, or a keyboard Tab to the collapsed check button, sends a save for slot -1. The firmware rejects it."
  },
@@ -644,7 +644,7 @@
   "id": "presets/dosave-empty-not-blocked",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "if(!nm){document.getElementById('prename').focus();return;}",
+  "find": "  if (!name) {\n    $('prename').focus();\n    return;\n  }\n",
   "replace": "",
   "why": "An empty name hides the box and sends a nameless save, which the firmware either rejects or stores as an unnamed slot that still shows as '+'."
  },
@@ -652,31 +652,31 @@
   "id": "presets/dosave-keeps-sheet",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "document.getElementById('prein').classList.remove('show');\n  var slot",
-  "replace": "\n  var slot",
+  "find": "  $('prein').classList.remove('show');\n  const slot",
+  "replace": "  const slot",
   "why": "The name box stays open after saving, so a second tap re-saves the preset."
  },
  {
   "id": "presets/delete-wrong-param",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "'/deletepreset?slot='+s",
-  "replace": "'/deletepreset?s='+s",
+  "find": "/deletepreset?slot=${slot}",
+  "replace": "/deletepreset?s=${slot}",
   "why": "Deleting a preset fails silently (the firmware returns 400) and the preset stays."
  },
  {
   "id": "lang-mqtt/escape-wrong-key",
   "area": "lang-mqtt",
-  "file": "js/lang.js",
-  "find": "e.key==='Escape'&&",
-  "replace": "e.key==='Esc'&&",
+  "file": "js/ui.js",
+  "find": "e.key === 'Escape' &&",
+  "replace": "e.key === 'Esc' &&",
   "why": "Escape no longer closes the help modal. Keyboard users have to tab to the X button."
  },
  {
   "id": "lang-mqtt/ibtn-no-focus",
   "area": "lang-mqtt",
-  "file": "js/lang.js",
-  "find": "document.getElementById('mcls').focus();",
+  "file": "js/ui.js",
+  "find": "  $('mcls').focus();\n",
   "replace": "",
   "why": "Keyboard and screen-reader focus stays behind the modal overlay instead of moving into the dialog."
  },
@@ -684,23 +684,23 @@
   "id": "lang-mqtt/len-stores-ru",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "ru=false;lsSet('lang','en');",
-  "replace": "ru=false;lsSet('lang','ru');",
+  "find": "writeStorage('lang', next);",
+  "replace": "writeStorage('lang', 'ru');",
   "why": "After choosing English, the page comes back in Russian on the next load."
  },
  {
   "id": "lang-mqtt/lru-no-persist",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "ru=true;lsSet('lang','ru');",
-  "replace": "ru=true;",
+  "find": "writeStorage('lang', next);",
+  "replace": "if (next !== 'ru') writeStorage('lang', next);",
   "why": "The Russian choice is forgotten on reload for users whose browser locale is not ru."
  },
  {
   "id": "lang-mqtt/lang-act-not-toggled",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "document.getElementById('lru').classList.toggle('act',ru);",
+  "find": "  $('lru').classList.toggle('act', lang === 'ru');\n",
   "replace": "",
   "why": "The RU button is never highlighted, so neither button looks selected when Russian is active."
  },
@@ -708,39 +708,39 @@
   "id": "lang-mqtt/lang-html-lang-inverted",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "document.documentElement.lang=ru?'ru':'en';",
-  "replace": "document.documentElement.lang=ru?'en':'ru';",
+  "find": "document.documentElement.lang = lang;",
+  "replace": "document.documentElement.lang = lang === 'ru' ? 'en' : 'ru';",
   "why": "Screen readers pronounce Russian text with English rules and vice versa, and hyphenation and spell-check use the wrong language."
  },
  {
   "id": "lang-mqtt/chk-check-branch-ignores-disabled",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "var ck=document.getElementById('chk');if(!ck.disabled){",
-  "replace": "var ck=document.getElementById('chk');if(true){",
+  "find": "if (!chk.disabled) {",
+  "replace": "if (true) {",
   "why": "A language switch during a check wipes 'Checking...' or 'Up to date ✓' and shows 'Check for Update' on a button that is still disabled."
  },
  {
   "id": "lang-mqtt/vinfo-compare-only-en",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "if(vi.textContent==='● Доступно обновление'||vi.textContent==='● Update available')",
-  "replace": "if(vi.textContent==='● Update available')",
+  "find": "PHRASES.updateAvailable.includes(info.textContent)",
+  "replace": "info.textContent === PHRASES.updateAvailable[0]",
   "why": "The update badge stays in Russian after switching to English."
  },
  {
   "id": "lang-mqtt/offb-retranslated-always",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "if(ob.classList.contains('show'))ob.textContent",
-  "replace": "ob.textContent",
-  "why": ""
+  "find": "if (banner.classList.contains('show')) banner.textContent",
+  "replace": "banner.textContent",
+  "why": "A language switch writes 'Lamp not responding' into the banner even while it is hidden. The banner is only moved off-screen, not display:none, so a screen reader reads the lamp as offline while it is answering."
  },
  {
   "id": "lang-mqtt/offb-not-retranslated",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "if(ob.classList.contains('show'))ob.textContent=ru?'⚠ Лампа не отвечает':'⚠ Lamp not responding';",
+  "find": "  if (banner.classList.contains('show')) banner.textContent = tr(...PHRASES.lampOffline);\n",
   "replace": "",
   "why": "The offline banner stays in the old language after a switch."
  },
@@ -748,112 +748,112 @@
   "id": "lang-mqtt/ul-no-dynAll",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": " dynAll();\n}",
-  "replace": "\n}",
+  "find": "  describeAllSliders();\n",
+  "replace": "",
   "why": "Slider value descriptions stay in the old language after a switch."
  },
  {
   "id": "lang-mqtt/mq-pw-not-encoded",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "'&p='+encodeURIComponent(p)",
-  "replace": "'&p='+p",
+  "find": "`${key}=${encodeURIComponent(value)}`",
+  "replace": "`${key}=${key === 'p' ? value : encodeURIComponent(value)}`",
   "why": "Passwords containing &, +, % or = are saved corrupted, and MQTT authentication fails."
  },
  {
   "id": "lang-mqtt/mq-user-param-name",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "'&u='+encodeURIComponent(u)",
-  "replace": "'&user='+encodeURIComponent(u)",
+  "find": "`${key}=${encodeURIComponent(value)}`",
+  "replace": "`${key === 'u' ? 'user' : key}=${encodeURIComponent(value)}`",
   "why": "The username is never saved (server.arg('u') is empty), so the broker rejects the login."
  },
  {
   "id": "lang-mqtt/mq-wrong-endpoint",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "fetch('/setmqtt'",
-  "replace": "fetch('/mqtt'",
+  "find": "csrfFetch('/setmqtt'",
+  "replace": "csrfFetch('/mqtt'",
   "why": "The save goes to a 404 route. The UI shows 'Network Error' or 'Error', and the config is never saved."
  },
  {
   "id": "lang-mqtt/mq-no-csrf",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "headers:{'X-Requested-With':'firelamp','Content-Type'",
-  "replace": "headers:{'Content-Type'",
+  "find": "csrfFetch('/setmqtt'",
+  "replace": "fetch('/setmqtt'",
   "why": "isWebRequest() rejects the request, so MQTT settings can never be saved from the UI."
  },
  {
   "id": "lang-mqtt/mq-no-content-type",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": ",'Content-Type':'application/x-www-form-urlencoded'",
-  "replace": "",
+  "find": "const headers = {'Content-Type': 'application/x-www-form-urlencoded'};",
+  "replace": "const headers = {};",
   "why": "The browser sends text/plain, so WebServer does not parse the form args. ip, u, p and t arrive empty and the broker config is wiped."
  },
  {
   "id": "lang-mqtt/mq-get-method",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "{method:'POST',",
-  "replace": "{",
+  "find": "{method: 'POST', headers, body}",
+  "replace": "{headers, body}",
   "why": "Every save fails with 'Network Error'."
  },
  {
   "id": "lang-mqtt/mq-catch-no-unlock",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "st.textContent=ru?'Ошибка сети':'Network Error';st.style.color='#f87171';\n    setTimeout(function(){st.textContent='';btn.disabled=false;},1500);",
-  "replace": "st.textContent=ru?'Ошибка сети':'Network Error';st.style.color='#f87171';",
+  "find": "report(tr('Network Error', 'Ошибка сети'), '#f87171');",
+  "replace": "note.textContent = tr('Network Error', 'Ошибка сети');\n    note.style.color = '#f87171';",
   "why": "After one network failure the Save MQTT button stays disabled until the page is reloaded."
  },
  {
   "id": "lang-mqtt/mq-unlock-delay-skipped-on-error",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "else{st.textContent=ru?'Ошибка':'Error';st.style.color='#f87171';}",
-  "replace": "else{st.textContent=ru?'Ошибка':'Error';st.style.color='#f87171';return;}",
+  "find": "else report(tr('Error', 'Ошибка'), '#f87171');",
+  "replace": "else {\n      note.textContent = tr('Error', 'Ошибка');\n      note.style.color = '#f87171';\n    }",
   "why": "A server-side rejection leaves the button permanently disabled."
  },
  {
   "id": "lang-mqtt/mq-ok-inverted",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "if(x.ok){",
-  "replace": "if(!x.ok){",
+  "find": "if (x.ok) report(",
+  "replace": "if (!x.ok) report(",
   "why": "A successful save shows 'Error' and a failed one shows 'Saved ✓'."
  },
  {
   "id": "lang-mqtt/mq-no-lock",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "  btn.disabled=true;\n",
-  "replace": "\n",
+  "find": "  btn.disabled = true;\n",
+  "replace": "",
   "why": "A double-tap sends two saves, causing two NVS writes and two initMqtt reconnects."
  },
  {
   "id": "lang-mqtt/mq-pw-wrong-field",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "var p=document.getElementById('mqp').value.trim();",
-  "replace": "var p=document.getElementById('mqu').value.trim();",
+  "find": "p: field('p')",
+  "replace": "p: field('u')",
   "why": "The username is saved as the password, so broker authentication fails."
  },
  {
   "id": "lang-mqtt/load-mqtt-pt-into-ip",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "if(x.pt) document.getElementById('mqpt').value=x.pt;",
-  "replace": "if(x.pt) document.getElementById('mqip').value=x.pt;",
+  "find": "if (x.pt) $('mqpt').value = x.pt;",
+  "replace": "if (x.pt) $('mqip').value = x.pt;",
   "why": "The broker IP field shows '1883' and the port field is blank. Saving without noticing breaks the config."
  },
  {
   "id": "lang-mqtt/load-mqtt-p-set-inverted",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "mqPwSet=!!x.p_set;",
-  "replace": "mqPwSet=!x.p_set;",
+  "find": "mqttPwSaved = !!x.p_set;",
+  "replace": "mqttPwSaved = !x.p_set;",
   "why": "The page claims a password is saved when none is, and hides it when one is."
  },
  {
@@ -868,166 +868,164 @@
   "id": "lang-mqtt/load-mqtt-wrong-endpoint",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": "fetch('/getmqtt',{signal:ac.signal})",
-  "replace": "fetch('/mqtt',{signal:ac.signal})",
+  "find": "fetch('/getmqtt', {signal: ctrl.signal})",
+  "replace": "fetch('/mqtt', {signal: ctrl.signal})",
   "why": "The stored MQTT settings never populate the form, and the error is silently swallowed."
  },
  {
   "id": "state/ps-no-int-trunc",
   "area": "state",
   "file": "js/state.js",
-  "find": "Math.max(lo,Math.min(hi,n|0))",
-  "replace": "Math.max(lo,Math.min(hi,n))",
-  "equivalent": true,
-  "why": "I re-ran the mutant without editing any file. It applies (no \"UI_MUTATION #\" line) and the suite reports # pass 37, # fail 0, so it survives.\n\nWhy it is equivalent: `ps(lo,hi,ve,se,n)` in ui/js/state.js line 1 is only called through pb, pc, pco, psp and pbl. Every value those receive is already a whole number in the 32-bit integer range, and for such a number `n|0 === n`, so the mutant behaves the same. The callers:\n\n1. The slider input handlers in sliders.js pass `+sX.value`. The inputs are `type=range` with integer min/max and the default step of 1 (index.html lines 56-68), so the value is a"
+  "find": "Math.min(max, n | 0)",
+  "replace": "Math.min(max, n)",
+  "why": "applySlider() is reached only through applyBright/applyContrast/applyCooling/applySparking/applyBlend. Their arguments come from three places: `+slider.value` in bindSlider (sliders.js), from a type=range input with integer min/max and the default step of 1, so always a whole number; a field of a JSON answer passed to applyState() (the /state poll in poll.js, /loadpreset in presets.js, /setfx, /settheme and /reset through sendAndApply in sliders.js); and the init script handleRoot() appends, which calls them with %d. The firmware stores every param as an integer (MQTT floats such as 60.0 are truncated on receipt) and prints them with %d, so every value is a whole number in the 32-bit range, and for such a number `n | 0 === n`. Dropping the truncation therefore changes nothing observable. It would only differ for a fractional or non-numeric value, which no source can produce.",
+  "equivalent": true
  },
  {
   "id": "state/pco-wrong-lo",
   "area": "state",
   "file": "js/state.js",
-  "find": "ps(20,150,vco,sco,n)",
-  "replace": "ps(0,150,vco,sco,n)",
-  "equivalent": true,
-  "why": "I re-ran the mutant (ps(20,…) changed to ps(0,…) in pco) and got \"# pass 37 / # fail 0\". No \"UI_MUTATION #\" line appeared, so the mutation applied and it survives.\n\nWhy it is equivalent: the lower bound only matters when pco gets a value below 20 (or a non-number, which `n|0` turns into 0). No caller can send one.\n\n1. **Slider input** (sliders.js:4) calls pco(+sco.value). The range input is `min=20 max=150` (index.html:62), so the browser never reports less than 20.\n2. **applyState** (state.js:28) is fed by the /state poll, /loadpreset (presets.js:46) and /surprise (ai.js:33). It only calls pc"
+  "find": "applySlider(20, 150,",
+  "replace": "applySlider(0, 150,",
+  "why": "The lower bound of applyCooling() only matters for a value below 20 (or a non-number, which `n | 0` turns into 0). bindSlider('sco', applyCooling, ...) passes `+slider.value` from a range input with min=20 max=150, so the browser never reports less than 20. applyState() gets `co` from the /state poll, /loadpreset, or the /setfx, /settheme and /reset answers, and the init script handleRoot() appends calls applyCooling(%d); in every case the firmware has already clamped cooling to COOLING_MIN..COOLING_MAX (20..150) before storing or sending it. No caller can pass a value below 20, so a lower bound of 20 vs 0 is unobservable.",
+  "equivalent": true
  },
  {
   "id": "state/success-no-clearTimeout",
   "area": "state",
-  "file": "js/state.js",
-  "find": "then(x=>{clearTimeout(to);",
-  "replace": "then(x=>{",
-  "equivalent": true,
-  "why": "I ran the mutant myself and it applied cleanly (no \"UI_MUTATION #\" line). The suite reported \"# pass 37 / # fail 0\", so it survives.\n\nWhy it is equivalent. In pull() (ui/js/state.js:55-57), `to` is a local timer whose only job is to call `ac.abort()` 4 s after the request starts. `ac` is local too. Its signal goes only to this one fetch('/state'), and nothing else ever touches `ac` or `to`. With the mutation, the success callback no longer clears the timer. But that callback only runs after both fetch() and r.json() have resolved, so the response body has already been read in full. Aborting an"
+  "file": "js/poll.js",
+  "find": "const s = await res.json();\n    clearTimeout(timeout);",
+  "replace": "const s = await res.json();",
+  "why": "In poll() the timeout only calls ctrl.abort() on an AbortController that is local to this call and whose signal goes only to this one fetch('/state'). The clearTimeout on the success path runs after both fetch() and res.json() have resolved, so the body is fully read and an abort afterwards is a no-op; the stray timer fires once and nothing else uses ctrl or timeout. If applyState() throws after that point, the catch block clears the timer anyway. The only difference is a pending 4 s timer left behind, which has no observable effect.",
+  "equivalent": true
  },
  {
   "id": "state/pb-css-var-unclamped",
   "area": "state",
   "file": "js/state.js",
-  "find": "R.style.setProperty('--b',n)",
-  "replace": "R.style.setProperty('--b',sb.value)",
-  "equivalent": true,
-  "why": "I re-ran the mutant without editing any file. The mutation applied (no \"UI_MUTATION #\" line) and the suite reported pass 37, fail 0, so it survives.\n\nWhy it is equivalent: in pb(n), the line n=ps(0,100,vb,sb,n) runs ps, and ps first sets n=Math.max(0,Math.min(100,n|0)). That makes n a whole number from 0 to 100, and it can never be -0 because Math.max(0,-0) returns +0. ps then sets se.value=n on sb and returns that same n. In ui/index.html, sb is <input type=range min=0 max=100> with the default step of 1. A browser cleans up a range input's value by clamping it and snapping it to the step. A "
+  "find": "setProperty('--b', n)",
+  "replace": "setProperty('--b', $('sb').value)",
+  "why": "In applyBright(n), `n = applySlider(0, 100, ...)` has already clamped and truncated n to a whole number 0..100 (never -0, since Math.max(0, -0) is +0) and has set `$('sb').value = n`. The #sb range input has min=0 max=100 step 1, so its value sanitisation leaves String(n) unchanged. setProperty('--b', n) and setProperty('--b', $('sb').value) therefore both set the property to the same string.",
+  "equivalent": true
  },
  {
   "id": "sliders-globals/xf-header-order",
   "area": "sliders-globals",
   "file": "js/globals.js",
-  "find": "Object.assign({'X-Requested-With':'firelamp'},o&&o.headers)",
-  "replace": "Object.assign({},o&&o.headers,{'X-Requested-With':'firelamp'})",
-  "equivalent": true,
-  "why": "I re-ran the mutant without editing any file. The mutation applied (no \"UI_MUTATION #\" line) and the suite reported \"# pass 37 / # fail 0\", so it survives.\n\nWhy it is equivalent: the only definition is `xf` in /home/user/firelamp/ui/js/globals.js:19. The two merge orders, `{X-Requested-With, ...o.headers}` and `{...o.headers, X-Requested-With}`, can only behave differently when a caller passes `o.headers`. They differ in which value wins if that object contains a 'X-Requested-With' key, and in the key order of the merged object. I grepped every `xf(` call in ui/js/*.js:\n- ai.js:27 passes `{sig"
+  "find": "{'X-Requested-With': 'firelamp', ...opts?.headers}",
+  "replace": "{...opts?.headers, 'X-Requested-With': 'firelamp'}",
+  "why": "csrfFetch() builds `{...opts, headers: {'X-Requested-With': 'firelamp', ...opts?.headers}}`. Swapping the two spreads can only change the outcome when a caller's headers already contain 'X-Requested-With' (which value wins) or when the order of the header keys matters. The only caller that passes headers is saveMqtt in mqtt.js, which sends just {'Content-Type': ...}; all other callers pass none or other options (signal, cache). Header order is not significant to the lamp's HTTP server or to fetch, so the mutant is unobservable.",
+  "equivalent": true
  },
  {
   "id": "sliders-globals/xf-opts-override-headers",
   "area": "sliders-globals",
   "file": "js/globals.js",
-  "find": "Object.assign({},o,{headers:h})",
-  "replace": "Object.assign({headers:h},o)",
-  "equivalent": true,
-  "why": "I re-ran the mutant without editing any file. The mutation applied (no \"UI_MUTATION #\" line) and the suite reported 37 passing and 0 failing, so the claim that it survives is correct.\n\nWhy it is equivalent: `xf` first builds `h = Object.assign({'X-Requested-With':'firelamp'}, o && o.headers)`. The original then calls `Object.assign({}, o, {headers:h})`, and the mutant calls `Object.assign({headers:h}, o)`. The two results can only differ when `o` has its own `headers` property, because only then would `o.headers` replace `h` in the mutant. When `o` is undefined, `Object.assign` skips it. When "
+  "find": "{...opts, headers: {'X-Requested-With': 'firelamp', ...opts?.headers}}",
+  "replace": "{headers: {'X-Requested-With': 'firelamp', ...opts?.headers}, ...opts}",
+  "why": "csrfFetch() must spread `...opts` first and then set `headers` to the merged object carrying X-Requested-With: firelamp. With the order swapped, a caller that passes its own `headers` (saveMqtt's POST to /setmqtt sends Content-Type) replaces the merged object, so the request goes out without the CSRF header. The firmware answers 403 'Forbidden', the settings are not saved, and MQTT Save shows 'Network Error' because that body is not JSON."
  },
  {
   "id": "ota/uptime-undefined-guard-dropped",
   "area": "ota",
   "file": "js/ota.js",
-  "find": "d.uptime_s!==undefined&&d.uptime_s>=120",
-  "replace": "d.uptime_s>=120",
-  "equivalent": true,
-  "why": "I re-ran the mutant without editing any file. The mutation applied (no \"UI_MUTATION #\" line) and the suite reported # pass 37, # fail 0, so it survives.\n\nIt is also equivalent. The line is ui/js/ota.js:45, inside the rebootProbe `/info` handler. `d` comes from `r.json()`, so it is plain parsed JSON with no getters and reading `d.uptime_s` has no side effects. Original: `d.uptime_s!==undefined && d.uptime_s>=120`. Mutant: `d.uptime_s>=120`. The two can only differ when `d.uptime_s` is undefined, and in that case `undefined>=120` turns undefined into NaN, which compares false. So the mutant is f"
+  "find": "data.uptime_s !== undefined && data.uptime_s >= 120",
+  "replace": "data.uptime_s >= 120",
+  "why": "Equivalent. The line is the `oldFirmware` test in watchReboot()'s `/info` handler in ui/js/ota.js. `data` comes from `res.json()`, so it is plain parsed JSON with no getters, and reading `data.uptime_s` has no side effects. Original: `data.uptime_s !== undefined && data.uptime_s >= 120`. Mutant: `data.uptime_s >= 120`. The two can only differ when `data.uptime_s` is undefined, and then `undefined >= 120` converts undefined to NaN, which compares false, so the mutant yields false exactly like the original's guard. Both are booleans, so the `||` with the version check is unchanged. If `data` is null both versions throw the same TypeError on `data.uptime_s` (the original reads it first too). So the mutant is functionally identical.",
+  "equivalent": true
  },
  {
   "id": "presets/save-timeout-no-reset",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "ac.abort();pendingSlot=-1;},8000);",
-  "replace": "ac.abort();},8000);",
-  "equivalent": true,
-  "why": "I re-ran the mutant without editing any file. The mutation applied (no \"UI_MUTATION #\" line) and the suite reported \"# pass 37 / # fail 0\", so it survives.\n\nProof of equivalence:\n1. The signal really reaches the fetch. `xf` (ui/js/globals.js:19) is `fetch(u, Object.assign({}, o, {headers:h}))`, so `{signal: ac.signal}` is passed to `fetch`. The `.then`/`.catch` in `doSave` (presets.js:25) are attached straight to that fetch promise, with no extra wrapper.\n2. The timer callback can only run while the fetch promise is still pending. Both the `.then` and the `.catch` call `clearTimeout(to)` first"
+  "find": "ctrl.abort();\n    release();\n  }, 8000);",
+  "replace": "ctrl.abort();\n  }, 8000);",
+  "why": "Equivalent. The mutant drops release() from the 8 s timer in savePreset(), leaving only ctrl.abort(). 1. The signal really reaches the fetch: csrfFetch() is a plain function returning fetch(url, {...opts, headers}), so {signal: ctrl.signal} is passed through, and the .then(...).catch(...) chain of savePreset() hangs directly off that fetch promise with no wrapper. 2. The timer callback can only run while the fetch promise is still pending, because both the .then and the .catch call clearTimeout(timeout) first, and a settled fetch runs its reaction microtask before any timer task. 3. Aborting a pending fetch rejects it, so the rejection passes through the .then and the .catch runs: clearTimeout(timeout), release(), loadPresets(). release() therefore still happens, a couple of microtasks later than in the original, with the same editingSlot/editSeq guard and no task (no user event, no other timer, no fetch answer) able to run in between.",
+  "equivalent": true
  },
  {
   "id": "presets/enter-no-preventdefault",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "if(e.key==='Enter'){e.preventDefault();doSave();}",
-  "replace": "if(e.key==='Enter'){doSave();}",
-  "equivalent": true,
-  "why": "I re-ran the mutant without editing any file. It applied cleanly (no \"UI_MUTATION #\" line) and the suite reported \"# pass 37 / # fail 0\", so it survives.\n\nWhy it is equivalent:\n1. The default action that preventDefault could suppress does not exist here. In ui/index.html, #prename is a single-line `<input type=text>` inside `<div class=prein>`. The grep for \"form\" found no form element on the page, so Enter cannot trigger an implicit form submission. A single-line text input does not insert a newline on Enter either.\n2. Focus does not move to anything Enter would activate. doSave() only remove"
+  "find": "e.preventDefault();\n    savePreset();",
+  "replace": "savePreset();",
+  "why": "Equivalent. The mutant drops e.preventDefault() from the Enter branch of the #prename keydown handler. The default action it could suppress does not exist here: #prename is a single-line <input type=text> and ui/index.html has no <form> element, so Enter cannot trigger an implicit form submission, and a single-line input inserts no newline. No other code reads e.defaultPrevented: the only other keydown listener (document, ui.js) reacts to Escape alone, and there are no keypress/keyup listeners. savePreset() only hides the name box (or refocuses #prename on an empty name), and focus does not move to anything that Enter would activate.",
+  "equivalent": true
  },
  {
   "id": "presets/import-no-refresh-on-fail",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "q.then(fetchPresets,fetchPresets);",
-  "replace": "q.then(fetchPresets);",
-  "equivalent": true,
-  "why": "I ran the mutant myself without editing any file. It applied cleanly (no \"UI_MUTATION #\" line) and the suite reported # pass 37 / # fail 0, so it survives.\n\nIt is also equivalent, and here is why. In ui/js/presets.js (the import handler, lines 75-85), q starts as Promise.resolve(), which is fulfilled. Each later link is q=q.then(function(){return xf(u).catch(function(){});}).\n- Inside a link, xf (globals.js:19) only builds headers with Object.assign and returns fetch(u, opts). Here o is undefined, so `o&&o.headers` and Object.assign({}, undefined, {...}) are both safe.\n- Under the WHATWG spec,"
+  "find": "queue.then(loadPresets, loadPresets);",
+  "replace": "queue.then(loadPresets);",
+  "why": "Equivalent. The mutant registers loadPresets only as the fulfilment handler of the import chain: queue.then(loadPresets) instead of queue.then(loadPresets, loadPresets). The chain cannot reject. queue starts as Promise.resolve() and every later link is queue.then(() => csrfFetch(url).catch(() => {})); csrfFetch() only builds the headers object (opts is undefined, so opts?.headers and the spread are safe) and returns fetch(...), which returns a rejected promise rather than throwing, and the inner .catch turns that rejection into fulfilment. An error building the URL (a lone surrogate making encodeURIComponent throw) happens synchronously in the for loop, before the final queue.then line, and lands in the outer catch with the 'Invalid presets file' alert in both variants. So the rejection handler is dead code and the refetch happens identically.",
+  "equivalent": true
  },
  {
   "id": "presets/import-not-array-ok",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "if(!Array.isArray(d))throw 0;",
+  "find": "    if (!Array.isArray(list)) throw new Error('not a list');\n",
   "replace": "",
-  "equivalent": true,
-  "why": "I re-ran the mutant without editing any file. The suite reported \"# pass 37, # fail 0\" and no \"UI_MUTATION #\" line, so the mutation applied and survived.\n\nProof of equivalence (ui/js/presets.js:74-86):\n1. If the guard is removed and the input is a real array, nothing changes.\n2. For any other JSON.parse result (object, string, number, boolean, null), d.forEach(...) on line 76 is reached. The only statement before it is `var q=Promise.resolve()`, which has no side effects.\n3. d.forEach cannot be callable on any of these:\n   - null throws a TypeError on property access.\n   - Number, Boolean and "
+  "why": "The guard `if (!Array.isArray(list)) throw` is removed. Since the import iterates the parsed value with for...of, a JSON string root such as \"[]\" is iterable: its characters are skipped as invalid entries, no request is sent, and the import ends silently with no 'Invalid presets file' alert (just a list refetch). Objects, null, numbers and booleans still throw a TypeError in the for...of and alert, so only a string root shows the missing guard. Before the rewrite the import called forEach on the parsed value, which threw for every non-array JSON value, so this mutant used to be documented as equivalent."
  },
  {
   "id": "lang-mqtt/escape-no-show-guard",
   "area": "lang-mqtt",
-  "file": "js/lang.js",
-  "find": "if(e.key==='Escape'&&document.getElementById('mod').classList.contains('show'))",
-  "replace": "if(e.key==='Escape')",
-  "equivalent": true,
-  "why": "I ran the mutant myself and it applied cleanly. The suite reported # pass 37, # fail 0, so it survives.\n\nProof that the change is equivalent: with the guard removed, pressing Escape while the help modal is closed now calls document.getElementById('mcls').click(). That button has exactly one handler, at ui/js/lang.js:72: `onclick=function(){document.getElementById('mod').classList.remove('show')}`. When the modal is closed, #mod has no 'show' class, so remove('show') does nothing. Nothing else could react to the extra click:\n- No other click listener exists on #mcls, and there is no document- o"
+  "file": "js/ui.js",
+  "find": "if (e.key === 'Escape' && $('mod').classList.contains('show'))",
+  "replace": "if (e.key === 'Escape')",
+  "why": "Equivalent. With the `$('mod').classList.contains('show')` guard removed, Escape while the help modal is closed calls $('mcls').click(). #mcls has exactly one handler, the onclick in ui/js/ui.js that runs $('mod').classList.remove('show'). With the modal closed #mod has no 'show' class, so remove('show') is a no-op. Nothing else reacts to that click: #mcls is a type-less button directly in #mod, which is a child of <body> and not inside any <form>, so click() submits nothing; and no click handler exists on #mcls, #mod, <body> or document (the only click listeners in ui/js besides onclick properties on other elements are the preset slot buttons' in presets.js, which are not ancestors of #mcls). The Escape keydown listener on #prename in presets.js (cancelEdit) is independent and runs either way. So the guard only skips a no-op.",
+  "equivalent": true
  },
  {
   "id": "lang-mqtt/mcls-toggle",
   "area": "lang-mqtt",
-  "file": "js/lang.js",
-  "find": "document.getElementById('mod').classList.remove('show')",
-  "replace": "document.getElementById('mod').classList.toggle('show')",
-  "equivalent": true,
-  "why": "I ran the mutant myself without editing any file. The mutation applied (no \"UI_MUTATION #\" line) and the suite reported \"# pass 37 / # fail 0\", so it survives.\n\nIt is equivalent because `toggle('show')` only behaves differently from `remove('show')` when #mod does not already have `show`. That situation can't happen when the #mcls click handler runs:\n\n1. In ui/index.html:26-27, #mcls is a child of #mod.\n2. ui/css/modal.css:1-2 sets `.mod{display:none}`. Only `.mod.show` sets `display:flex`.\n3. So whenever #mod lacks `show`, #mcls is not rendered. It can't be clicked, focused, activated from th"
+  "file": "js/ui.js",
+  "find": "$('mod').classList.remove('show')",
+  "replace": "$('mod').classList.toggle('show')",
+  "why": "Equivalent. toggle('show') differs from remove('show') only when #mod lacks 'show', and the #mcls onclick cannot run in that state. #mcls is a child of #mod (ui/index.html); ui/css/modal.css sets .mod{display:none} and only .mod.show makes it display:flex, so while #mod lacks 'show' #mcls is not rendered: a user cannot click, focus or keyboard-activate it. The only programmatic caller is the Escape handler in ui.js, `if (e.key === 'Escape' && $('mod').classList.contains('show')) $('mcls').click()`, which is guarded by 'show'. So whenever the handler runs, #mod has 'show' and toggle removes it exactly like remove.",
+  "equivalent": true
  },
  {
   "id": "lang-mqtt/ul-chk-check-colour-dropped",
   "area": "lang-mqtt",
   "file": "js/lang.js",
-  "find": "ck.style.borderColor='#1e3a8a';ck.style.color='#60a5fa';",
+  "find": "      colorButton(chk, '#1e3a8a', '#60a5fa');\n",
   "replace": "",
-  "equivalent": true,
-  "why": "I re-ran the mutant without editing any file and got \"# pass 37 / # fail 0\", with no \"UI_MUTATION #\" line, so the mutation applied and survived.\n\nProof of equivalence. The removed statements only run in ul()'s else-branch, which needs two things: chk is enabled, and dataset.mode is neither 'install' nor 'reload'. ul() is called in two places: once at load (lang.js:60) and from the len/lru language buttons. The only code that writes chk's style is in ota.js (index.html sets the initial inline style; state.js only styles vinfo). Below is every state where that branch can run, with the colors chk"
+  "why": "Equivalent. The colorButton(chk, '#1e3a8a', '#60a5fa') call is in applyLanguage()'s else-branch, which runs only when #chk is enabled and its dataset.mode is neither 'install' nor 'reload'. It writes the colours index.html already gives #chk inline (border #1e3a8a, text #60a5fa). Every state where that branch can run already carries those colours: the initial page (applyLanguage runs at load and on a language switch); after 'Check failed' / 'Network error' in checkForUpdate() (enabled again, colours untouched); and after the 'Up to date ✓' timeout (colour reset to #60a5fa, mode ''). The states with other colours never reach the branch: startOta() paints #f59e0b but lockControls(true) disables #chk for the rest of the flow, the success path leaves it disabled with #4ade80, failOta() sets mode 'reload', and the install state has mode 'install'. So the call always re-writes the colours already present.",
+  "equivalent": true
  },
  {
   "id": "lang-mqtt/mq-default-topic-dropped",
   "area": "lang-mqtt",
   "file": "js/mqtt.js",
-  "find": ".value.trim()||'firelamp';",
-  "replace": ".value.trim();",
-  "equivalent": true,
-  "why": "I re-ran it without editing anything. The mutation applied (no \"UI_MUTATION #\" line) and the suite reported # pass 37 / # fail 0, so it survives.\n\nWhy it is equivalent: the only thing `t` is used for in ui/js/mqtt.js is the `&t=` field of the POST /setmqtt body. The response handler never reads `t`, and the #mqt input is never written back from it. When the field is empty or only whitespace, the original sends `t=firelamp` and the mutant sends `t=`. The firmware handles both the same way. In src/mqtt.cpp handleSetMqtt(), line 214 is `String t = server.arg(\"t\"); if (t.length() == 0) t = \"firela"
+  "find": "t: field('t') || 'firelamp'",
+  "replace": "t: field('t')",
+  "why": "Equivalent. `t` is used only as the `t=` field of the POST /setmqtt body. saveMqtt() never reads it back and never writes it into #mqt, and loadMqtt() only fills #mqt from the server. With an empty or whitespace-only field (the value is trimmed) the original posts `t=firelamp` and the mutant posts `t=`. src/mqtt.cpp handleSetMqtt() treats both identically: `String t = server.arg(\"t\"); if (t.length() == 0) t = \"firelamp\";`, and it re-applies the same default again after sanitising the topic. Both store `firelamp` in NVS, so the observable lamp and UI behaviour is the same. Only the wire bytes differ, and no test asserts them for an empty topic.",
+  "equivalent": true
  },
  {
   "id": "presets/saveslot-prefill-ignore-existing",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "inp.value=presets[s]&&presets[s].name?presets[s].name:(ru?",
-  "replace": "inp.value=(ru?",
+  "find": "input.value = presets[slot]?.name || `",
+  "replace": "input.value = `",
   "why": "Overwriting an existing preset replaces its name with 'Preset 1', unless the user retypes it."
  },
  {
   "id": "presets/import-key-missing-fx",
   "area": "presets",
   "file": "js/presets.js",
-  "find": "['b','c','co','sp','bl','th','fx'].forEach(",
-  "replace": "['b','c','co','sp','bl','th'].forEach(",
+  "find": "'th', 'fx']",
+  "replace": "'th']",
   "why": "Importing a presets file drops the effect, so a saved Lava lamp preset comes back as Flames."
  },
  {
   "id": "effect/alt-effect-keeps-flame-sliders",
   "area": "effect",
   "file": "js/state.js",
-  "find": "document.body.classList.toggle('nofire',n!==0);",
+  "find": "  document.body.classList.toggle('nofire', n !== 0);\n",
   "replace": "",
   "why": "In Lava lamp or Aurora mode the contrast, cooling, sparking and blend sliders stay visible although they do nothing."
  },
@@ -1035,7 +1033,7 @@
   "id": "effect/fx-out-of-range-not-clamped",
   "area": "effect",
   "file": "js/state.js",
-  "find": "n=(n===1||n===2||n===3)?n:0;",
+  "find": "if (!(Number.isInteger(n) && n > 0 && n < EFFECT_COUNT)) n = 0;\n",
   "replace": "",
   "why": "An unknown effect number from a newer firmware leaves neither effect button highlighted."
  },
@@ -1043,24 +1041,24 @@
   "id": "effect/aurora-hides-nothing",
   "area": "effect",
   "file": "js/state.js",
-  "find": "document.body.classList.toggle('nofire',n!==0);",
-  "replace": "document.body.classList.toggle('nofire',n===1);",
+  "find": "toggle('nofire', n !== 0)",
+  "replace": "toggle('nofire', n === 1)",
   "why": "Aurora shows the flame sliders although they do nothing there; only Lava lamp hides them."
  },
  {
   "id": "effect/last-effect-button-not-wired",
   "area": "effect",
   "file": "js/sliders.js",
-  "find": "[0,1,2,3].forEach(function(f){document.getElementById('fx'+f)",
-  "replace": "[0,1,2].forEach(function(f){document.getElementById('fx'+f)",
+  "find": "fx < EFFECT_COUNT; fx++",
+  "replace": "fx < EFFECT_COUNT - 1; fx++",
   "why": "The Fireflies button does nothing when tapped."
  },
  {
   "id": "effect/fireflies-rejected-as-out-of-range",
   "area": "effect",
   "file": "js/state.js",
-  "find": "n=(n===1||n===2||n===3)?n:0;",
-  "replace": "n=(n===1||n===2)?n:0;",
+  "find": "n > 0 && n < EFFECT_COUNT",
+  "replace": "n > 0 && n < 3",
   "why": "Choosing Fireflies highlights Flames and shows the flame sliders, because the UI treats effect 3 as unknown."
  }
 ]

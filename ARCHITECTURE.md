@@ -19,7 +19,7 @@ pio run -e esp32s3 -t upload && pio device monitor   # flash + monitor
 ```bash
 make test                    # all suites; or individually:
 make -C test/native          # C++ unit tests (Unity): text_utils, ota_utils, mqtt_state, fire_math (palette, convection, cooling)
-node test/test_ui.js         # UI tables and helpers on the real scripts: DD/dynDesc, xf, ps, kAmb
+node test/test_ui.js         # UI tables and helpers on the real scripts: SLIDER_DESC/describeSlider, csrfFetch, applySlider, THEME_COLORS
 node --test 'test/ui/*.test.js'  # real ui/js scripts on a virtual clock: polling, sliders, OTA, presets, sheets, lang/MQTT
 make mutants                 # every fixed UI bug re-introduced; the behaviour suite must fail on each
 python3 -m pytest test/ -q   # build scripts + config.h↔UI consistency (test_consistency.py)
@@ -89,9 +89,9 @@ UI parameters (`uiBright`, `uiContrast`, `uiCooling`, `uiSparking`, `uiBlend`, `
 `heatPalette` uses a **double-buffer + atomic index flip**: `buildHeatPalette()` writes into `heatPalette[(activePal & 1) ^ 1]`, then flips `activePal` with a `seq_cst` store; `fireEffect()` loads it with `acquire`, and that release/acquire pair — not the address dependency — is what publishes the palette stores to Core 0. `fireEffect()` snapshots `activePal` once per frame so a mid-frame flip cannot split palette reads, and `buildHeatPalette()` spaces flips `PALETTE_FLIP_MIN_MS` (one frame) apart so two flips can never land inside one frame.
 
 ### Browser state sync
-The browser polls `/state` every 5 s (`poll.js`). The poll is skipped while the tab is hidden (`document.hidden`); a `visibilitychange` listener in `state.js` triggers an immediate poll on tab restore. `pausePoll()` / `resumePoll()` in `state.js` are the single pause path, used by OTA (`ota.js`); `visibilitychange` respects the pause. A `/state` response is discarded if a slider moved while the request was in flight or within the last second, so a stale poll cannot overwrite the user's value; `/reset` and `/settheme` apply their own responses directly instead of scheduling a poll.
+The browser polls `/state` every 5 s (`poll.js`). The poll is skipped while the tab is hidden (`document.hidden`); a `visibilitychange` listener in `poll.js` triggers an immediate poll on tab restore. `pausePoll()` / `resumePoll()` in `poll.js` are the single pause path, used by OTA (`ota.js`); `visibilitychange` respects the pause. A `/state` response is discarded if a slider moved while the request was in flight or within the last second, so a stale poll cannot overwrite the user's value; `/reset` and `/settheme` apply their own responses directly instead of scheduling a poll.
 
-**Browser offline detection**: `pullFails` increments on each failed `/state` fetch; `showOffline()` fires at 3 consecutive failures (~15 s). Any successful `/state` response (even one discarded by the slider gate), or `/loadpreset` resets `pullFails` and calls `hideOffline()`.
+**Browser offline detection**: `pollFails` increments on each failed `/state` fetch; `showOffline()` fires at 3 consecutive failures (~15 s). Any successful `/state` response (even one discarded by the slider gate), or `/loadpreset` resets `pollFails` and calls `hideOffline()`.
 
 **Home-screen app**: `GET /manifest.json` (PROGMEM) makes the page installable as a home-screen app on iOS and Android. There is no service worker: browsers expose `navigator.serviceWorker` only in secure contexts, and the lamp is served over plain HTTP (`http://firelamp.local` or its IP), so one could never register; it was removed rather than kept as dead code. With the lamp off, an installed app shows the browser's own offline page.
 

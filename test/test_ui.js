@@ -1,8 +1,9 @@
 'use strict';
 /**
  * Table and helper tests against the REAL ui/js scripts (loaded through
- * test/ui_harness.js): the DD descriptor table and dynDesc() (globals.js,
- * ui.js), xf() (globals.js), ps() (state.js) and the kAmb theme table.
+ * test/ui_harness.js): the SLIDER_DESC descriptor table (lang.js) and
+ * describeSlider() (ui.js), csrfFetch() (globals.js), applySlider() (state.js) and
+ * the THEME_COLORS theme table.
  *
  * Run with:  node test/test_ui.js
  */
@@ -14,8 +15,8 @@ const assert = require('node:assert/strict');
 const { loadUI } = require('./ui_harness.js');
 const UI_EN = loadUI({ lang: 'en' });
 const UI_RU = loadUI({ lang: 'ru' });
-const DD = UI_EN.ctx.DD;
-if (!DD) throw new Error('DD table not found in the loaded UI scripts');
+const SLIDER_DESC = UI_EN.scope.SLIDER_DESC;
+if (!SLIDER_DESC) throw new Error('SLIDER_DESC table not found in the loaded UI scripts');
 
 // Expected slider id → [min, max]
 const SLIDER_RANGES = {
@@ -27,11 +28,11 @@ const SLIDER_RANGES = {
 };
 
 // ---------------------------------------------------------------------------
-// The real dynDesc(): it writes the label into the slider's description
+// The real describeSlider(): it writes the label into the slider's description
 // element (sb -> db, sco -> dco, ...), so read it back from there. Each
 // language gets its own page load, the way a browser with that language
-// stored would run the scripts. Returns undefined for an unknown sid (dynDesc
-// writes nothing then) and null if dynDesc left a known slider's label unset.
+// stored would run the scripts. Returns undefined for an unknown sid (describeSlider
+// writes nothing then) and null if describeSlider left a known slider's label unset.
 // ---------------------------------------------------------------------------
 const UNSET = '\u0000unset';
 const uiByLang = new Map([['en', UI_EN], ['ru', UI_RU]]);
@@ -39,27 +40,27 @@ function lookup(sid, val, lang) {
   const key = String(lang);
   if (!uiByLang.has(key)) uiByLang.set(key, loadUI({ lang }));
   const ui = uiByLang.get(key);
-  if (!DD[sid]) return ui.ctx.dynDesc(sid, val);
+  if (!SLIDER_DESC[sid]) return ui.scope.describeSlider(sid, val);
   const el = ui.el(sid.replace('s', 'd'));
   el.textContent = UNSET;
-  ui.ctx.dynDesc(sid, val);
+  ui.scope.describeSlider(sid, val);
   return el.textContent === UNSET ? null : el.textContent;
 }
 
 // ===========================================================================
-// DD table structure
+// SLIDER_DESC table structure
 // ===========================================================================
 
-describe('DD table structure', () => {
+describe('SLIDER_DESC table structure', () => {
   test('all expected sliders are present', () => {
     for (const sid of Object.keys(SLIDER_RANGES)) {
-      assert.ok(sid in DD, `DD missing entry for "${sid}"`);
+      assert.ok(sid in SLIDER_DESC, `SLIDER_DESC missing entry for "${sid}"`);
     }
   });
 
   test('each slider entry has en and ru arrays', () => {
     for (const sid of Object.keys(SLIDER_RANGES)) {
-      const e = DD[sid];
+      const e = SLIDER_DESC[sid];
       assert.ok(Array.isArray(e.en), `${sid}.en should be an array`);
       assert.ok(Array.isArray(e.ru), `${sid}.ru should be an array`);
     }
@@ -67,7 +68,7 @@ describe('DD table structure', () => {
 
   test('en and ru have the same bucket count', () => {
     for (const sid of Object.keys(SLIDER_RANGES)) {
-      const { en, ru } = DD[sid];
+      const { en, ru } = SLIDER_DESC[sid];
       assert.equal(en.length, ru.length,
         `${sid}: en has ${en.length} buckets, ru has ${ru.length}`);
     }
@@ -75,14 +76,14 @@ describe('DD table structure', () => {
 
   test('first bucket starts at the slider minimum', () => {
     for (const [sid, [lo]] of Object.entries(SLIDER_RANGES)) {
-      assert.equal(DD[sid].en[0][0], lo,
+      assert.equal(SLIDER_DESC[sid].en[0][0], lo,
         `${sid}: first bucket lo should be ${lo}`);
     }
   });
 
   test('last bucket ends at the slider maximum', () => {
     for (const [sid, [, hi]] of Object.entries(SLIDER_RANGES)) {
-      const buckets = DD[sid].en;
+      const buckets = SLIDER_DESC[sid].en;
       assert.equal(buckets[buckets.length - 1][1], hi,
         `${sid}: last bucket hi should be ${hi}`);
     }
@@ -90,7 +91,7 @@ describe('DD table structure', () => {
 
   test('consecutive buckets are contiguous — no gaps', () => {
     for (const sid of Object.keys(SLIDER_RANGES)) {
-      const buckets = DD[sid].en;
+      const buckets = SLIDER_DESC[sid].en;
       for (let i = 1; i < buckets.length; i++) {
         assert.equal(
           buckets[i][0], buckets[i - 1][1] + 1,
@@ -104,7 +105,7 @@ describe('DD table structure', () => {
   test('no bucket has an inverted range', () => {
     for (const sid of Object.keys(SLIDER_RANGES)) {
       for (const lang of ['en', 'ru']) {
-        DD[sid][lang].forEach((b, i) => {
+        SLIDER_DESC[sid][lang].forEach((b, i) => {
           assert.ok(b[0] <= b[1],
             `${sid}.${lang}[${i}]: lo(${b[0]}) > hi(${b[1]})`);
         });
@@ -114,7 +115,7 @@ describe('DD table structure', () => {
 
   test('en and ru bucket boundaries match', () => {
     for (const sid of Object.keys(SLIDER_RANGES)) {
-      const { en, ru } = DD[sid];
+      const { en, ru } = SLIDER_DESC[sid];
       for (let i = 0; i < en.length; i++) {
         assert.equal(en[i][0], ru[i][0],
           `${sid}[${i}]: lo mismatch en=${en[i][0]} ru=${ru[i][0]}`);
@@ -126,10 +127,10 @@ describe('DD table structure', () => {
 });
 
 // ===========================================================================
-// dynDesc lookup logic
+// describeSlider lookup logic
 // ===========================================================================
 
-describe('dynDesc lookup logic', () => {
+describe('describeSlider lookup logic', () => {
   test('exact lower boundary returns correct label', () => {
     assert.equal(lookup('sb',  0,  'en'), 'Off');
     assert.equal(lookup('sco', 20, 'en'), 'Very tall flames');
@@ -206,16 +207,16 @@ describe('dynDesc lookup logic', () => {
 });
 
 // ===========================================================================
-// xf() — the real wrapper from globals.js; the harness fetch stub records
+// csrfFetch() — the real wrapper from globals.js; the harness fetch stub records
 // the options it was called with.
 // ===========================================================================
 
 function xfHeaders(o) {
-  UI_EN.ctx.xf('/xf-probe', o).catch(() => {});
+  UI_EN.scope.csrfFetch('/xf-probe', o).catch(() => {});
   return UI_EN.last('/xf-probe').opts.headers;
 }
 
-describe('xf() header merging', () => {
+describe('csrfFetch() header merging', () => {
   test('CSRF header is present when called with no options', () => {
     const h = xfHeaders(undefined);
     assert.equal(h['X-Requested-With'], 'firelamp');
@@ -248,7 +249,7 @@ describe('xf() header merging', () => {
 });
 
 // ===========================================================================
-// ps() — the real clamp from state.js, applied to the Cooling slider (sco/vco)
+// applySlider() — the real clamp from state.js, applied to the Cooling slider (sco/vco)
 // for the lo > 0 cases and to Sparking (ssp/vsp) for the rest. It returns the
 // clamped value and writes it to both the number label and the slider.
 // ===========================================================================
@@ -256,13 +257,13 @@ describe('xf() header merging', () => {
 function psClamp(lo, hi, n) {
   const pair = lo > 0 ? ['vco', 'sco'] : ['vsp', 'ssp'];
   const ve = UI_EN.el(pair[0]), se = UI_EN.el(pair[1]);
-  const r = UI_EN.ctx.ps(lo, hi, ve, se, n);
+  const r = UI_EN.scope.applySlider(lo, hi, ve, se, n);
   assert.equal(String(ve.textContent), String(r), 'label shows the clamped value');
   assert.equal(String(se.value), String(r), 'slider holds the clamped value');
   return r;
 }
 
-describe('ps() slider clamping', () => {
+describe('applySlider() slider clamping', () => {
   test('value within range is returned unchanged', () => {
     assert.equal(psClamp(0,   100, 50),  50);
     assert.equal(psClamp(20,  150, 85),  85);
@@ -300,25 +301,25 @@ describe('ps() slider clamping', () => {
 });
 
 // ===========================================================================
-// kAmb theme color table — the real one from state.js
+// THEME_COLORS theme color table — the real one from state.js
 // ===========================================================================
 
-const kAmb = UI_EN.ctx.kAmb;
-if (!kAmb) throw new Error('kAmb not found in the loaded UI scripts');
+const THEME_COLORS = UI_EN.scope.THEME_COLORS;
+if (!THEME_COLORS) throw new Error('THEME_COLORS not found in the loaded UI scripts');
 
-describe('kAmb theme color table', () => {
+describe('THEME_COLORS theme color table', () => {
   test('exactly 4 themes are defined', () => {
-    assert.equal(kAmb.length, 4);
+    assert.equal(THEME_COLORS.length, 4);
   });
 
   test('each theme entry has 14 values', () => {
-    kAmb.forEach((theme, i) => {
+    THEME_COLORS.forEach((theme, i) => {
       assert.equal(theme.length, 14, `theme ${i} should have 14 entries`);
     });
   });
 
   test('first 6 values per theme are non-negative integers (RGB components)', () => {
-    kAmb.forEach((theme, i) => {
+    THEME_COLORS.forEach((theme, i) => {
       for (let j = 0; j < 6; j++) {
         assert.ok(Number.isInteger(theme[j]) && theme[j] >= 0 && theme[j] <= 255,
           `theme ${i}[${j}] = ${theme[j]} is not a valid 0-255 integer`);
@@ -327,7 +328,7 @@ describe('kAmb theme color table', () => {
   });
 
   test('last 8 values per theme are CSS hex color strings', () => {
-    kAmb.forEach((theme, i) => {
+    THEME_COLORS.forEach((theme, i) => {
       for (let j = 6; j < 14; j++) {
         assert.match(String(theme[j]), /^#[0-9a-f]{6}$/i,
           `theme ${i}[${j}] = "${theme[j]}" is not a #rrggbb color`);

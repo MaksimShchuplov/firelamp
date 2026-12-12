@@ -15,7 +15,7 @@ These rules exist so AI-assisted edits stay scoped: touch one file, load one fil
 | Lava-lamp effect | `lava.cpp` (+ `lava_math.h` for the math and its tests) |
 | Aurora effect | `aurora.cpp` (+ `aurora_math.h`) |
 | Fireflies effect | `fireflies.cpp` (+ `firefly_math.h`) |
-| Number of effects | `config.h` `FX_COUNT` — mirrored in index.html, sliders.js, state.js (checked by test_consistency.py) |
+| Number of effects | `config.h` `FX_COUNT` — mirrored in index.html and `EFFECT_COUNT` in globals.js (checked by test_consistency.py) |
 | Web UI layout / HTML | `ui/index.html` only |
 | Web UI styles / CSS  | `ui/css/<name>.css` only |
 | Web UI logic / JS    | `ui/js/<name>.js` only |
@@ -25,7 +25,7 @@ These rules exist so AI-assisted edits stay scoped: touch one file, load one fil
 | MQTT broker / config | `mqtt.cpp` + `ui/js/mqtt.js` |
 | Manual flash recovery (`/flash`) | `flash.cpp` only |
 | PWA manifest / icon | `pwa.cpp` only (icon source: `ui/icon.svg` → `ui/icon.png`) |
-| Browser poll / offline detection | `ui/js/poll.js` + `ui/js/state.js` |
+| Browser poll / offline detection | `ui/js/poll.js` (+ `ui/js/ui.js` for the banner) |
 | Cross-module signature | `net_helpers.h` + the one relevant `.cpp` |
 
 Never read all files. Never read UI files for C++ changes. `src/page.h` is generated — edit `ui/` sources instead.
@@ -111,10 +111,10 @@ Checklist (in order):
 7. `network.cpp:loadSettings()` — load + clamp from NVS
 8. `handlers.cpp:formatState()` — add field to JSON response
 9. `fire.cpp` — use `uiFoo` in simulation
-10. `ui/js/globals.js` — add DOM ref and debounce timer variable
-11. `ui/js/state.js` — add `pfo(n)` apply function
-12. `ui/js/lang.js` — add label text + `ul()` translations (EN + RU); `ui/js/globals.js` — `DD` description table entry
-13. `ui/js/sliders.js` — add slider event listener
+10. `ui/js/state.js` — add `applyFoo(n)` (one `applySlider(min, max, ...)` call) and a line in `applyState()`
+11. `ui/js/lang.js` — add the label to `TEXT` (EN + RU) and the description buckets to `SLIDER_DESC`
+12. `ui/js/sliders.js` — add one `bindSlider('sfo', applyFoo, '/setfoo', min, max);` call
+13. `ui/js/ui.js` — add the slider id to `describeAllSliders()`
 14. `ui/index.html` — add slider, label, description `<div>`
 15. `ui/css/sliders.css` — add styles if needed
 
@@ -122,11 +122,17 @@ Each step is one file. Read only that file.
 
 ## UI conventions (ui/js/)
 
-- All UI text goes through `ul()` in `lang.js` for EN/RU switching. Add both languages.
-- `xf(url)` — fetch with CSRF header. Use for all mutating calls (sliders, presets, OTA, etc.).
-- `pb/pc/pco/psp/pbl/pth(n)` — apply server value to UI (`state.js`). Add `pfo(n)` for new params.
-- Slider debounce: 120 ms timeout; declare timer variable in `globals.js`, handler in `sliders.js`.
-- `dynDesc('sid', val)` — maps value range to description text from `DD` table in `globals.js`.
+- Style: plain classic scripts sharing one global scope (no modules, no `'use strict'`); `function` for every
+  named function, `const`/`let` (never `var`), every top-level name unique across all files, nothing newer than
+  ES2020, WHY-only comments. Code that runs at load may only use what earlier files (or lines above) declare.
+- All UI text goes through `tr(en, ru)` (`globals.js`). Static labels live in the `TEXT` table in `lang.js`,
+  phrases used by more than one file in `PHRASES`; `applyLanguage()` re-applies them on a switch. Add both languages.
+- `csrfFetch(url, opts)` — fetch with the CSRF header. Use for all mutating calls (sliders, presets, OTA, etc.).
+- `applyBright/applyContrast/applyCooling/applySparking/applyBlend/applyTheme/applyEffect(n)` — apply a server
+  value to the UI (`state.js`). The firmware init script in `handleRoot()` calls them by name.
+- Slider debounce: 120 ms (`SLIDER_DEBOUNCE_MS`), handled per slider inside `bindSlider()` in `sliders.js`.
+- `describeSlider('sid', val)` (`ui.js`) — maps a value to its description text from `SLIDER_DESC` in `lang.js`.
+- `$(id)` looks an element up where it is used; DOM ids are shared with CSS and tests, never rename them.
 - `build_page.py` assembles `ui/` into `src/page.h` at pre-build time. Order is declared in `CSS_FILES` / `JS_FILES` lists in `build_page.py`.
 
 ## Tests — run before every commit
@@ -149,6 +155,6 @@ have caught it AND a mutant in `test/ui_mutants.js` that re-introduces the bug.
 adversarial hunt produced; a new behaviour must not let any of them survive.
 
 `test/test_consistency.py` cross-checks config.h ranges/defaults against their UI
-mirrors (index.html slider attrs, state.js clamps, sliders.js vib bounds, globals.js
-DD buckets, presets.js import keys vs params.cpp). If it fails after your edit, you
+mirrors (index.html slider attrs, state.js clamps, sliders.js bindSlider bounds, lang.js
+SLIDER_DESC buckets, presets.js import keys vs params.cpp). If it fails after your edit, you
 changed one side of a mirrored value — fix the other side, don't weaken the test.

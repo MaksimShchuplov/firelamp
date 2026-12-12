@@ -31,7 +31,7 @@ async function moveSlider(ui, id, v) {
 async function stallPoll(ui) { await ui.advance(5000); }
 
 
-// OTA helpers: drive the real Check → Install sheet → startOTA path.
+// OTA helpers: drive the real Check → Install sheet → startOta path.
 function sheetButton(ui, label) {
   const kids = ui.el('shbtns').children;
   for (let i = kids.length - 1; i >= 0; i--) if (kids[i].textContent === label) return kids[i];
@@ -55,7 +55,7 @@ async function rebootProbe(ui, body) {
 async function startedOTA(ui) {
   await checkAndInstall(ui, 'aaa', 'bbb');
   await ui.respond(ui.last('/update'), 'Update starting...');
-  await ui.advance(5000);                                // doAfter → pollReboot
+  await ui.advance(5000);                                // onUpdateAccepted → watchReboot
   await rebootProbe(ui, null);                           // lamp goes offline
 }
 
