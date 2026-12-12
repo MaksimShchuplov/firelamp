@@ -326,24 +326,36 @@ describe('preset buttons (presets.js)', () => {
 });
 
 // ===========================================================================
-// The UI ships as ONE minified <script>; an ASI hazard or a construct the
-// minifier mangles only breaks there. Run a core scenario on that exact blob.
-describe('shipped minified bundle', () => {
-  test('loads and runs the poll + slider path after build_page.py minification', async (t) => {
+// The UI ships as ONE script: the gzipped concatenation in src/page.h. A
+// file-boundary hazard only breaks there, so run a core scenario on those
+// exact bytes, decompressed from a page.h generated into a temp dir.
+describe('shipped bundle', () => {
+  test('loads and runs the poll + slider path from the bytes build_page.py embeds', async (t) => {
     if (process.env.UI_MUTATION) { t.skip('mutations target source text, not the bundle'); return; }
     const py = `
-import os, re, sys
-ns = {"Import": lambda *a: None, "re": re, "os": os}
-src = open(sys.argv[1], encoding="utf-8").read()
-try: exec(compile(src, sys.argv[1], "exec"), ns)
+import contextlib, gzip, os, re, shutil, sys, tempfile
+bp = sys.argv[1]
+ns = {"Import": lambda *a: None}
+try: exec(compile(open(bp, encoding="utf-8").read(), bp, "exec"), ns)
 except NameError: pass
-root = os.path.dirname(sys.argv[1])
-js = "".join(open(os.path.join(root, "ui", p), encoding="utf-8").read() for p in ns["JS_FILES"])
-sys.stdout.write(ns["minify_js"](js))
+tmp = tempfile.mkdtemp()
+shutil.copytree(os.path.join(os.path.dirname(bp), "ui"), os.path.join(tmp, "ui"))
+os.mkdir(os.path.join(tmp, "src"))
+with contextlib.redirect_stdout(sys.stderr): ns["build_page"](None, None, {"PROJECT_DIR": tmp})
+h = open(os.path.join(tmp, "src", "page.h"), encoding="utf-8").read()
+body = re.search(r"APP_JS_GZ\\[\\] PROGMEM = \\{(.*?)\\};", h, re.S).group(1)
+shutil.rmtree(tmp)
+sys.stdout.write(gzip.decompress(bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})", body))).decode("utf-8"))
 `;
     let blob;
     try { blob = execFileSync('python3', ['-c', py, path.resolve(__dirname, '..', '..', 'build_page.py')], { encoding: 'utf-8' }); }
-    catch (e) { t.skip('python3 unavailable: ' + e.message); return; }
+    catch (e) {
+      // Only a missing interpreter is a reason to skip; a build_page.py that
+      // fails must fail this test, not leave it silently green.
+      if (e.code === 'ENOENT') { t.skip('python3 unavailable'); return; }
+      throw e;
+    }
+    assert.ok(blob.length > 1000, 'bundle extracted from page.h');
     const ui = await boot({ bundle: blob });
     await moveSlider(ui, 'sb', 30);
     await ui.advance(150);

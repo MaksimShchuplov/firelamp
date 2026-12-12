@@ -17,7 +17,7 @@
 
 **Zero secrets in the binary.** Wi-Fi credentials are stored by the ESP32 Wi-Fi driver (survives every OTA update). The MQTT password lives in an NVS namespace, set at runtime via the web UI. `strings firmware.bin` returns nothing sensitive.
 
-**The build system tests itself.** `build_page.py` minifies and inlines all CSS and JS into a PROGMEM C++ raw-string literal. The test suite covers the minifier edge cases (backslash sequences that would corrupt regex group references, UTF-8 safe truncation, sentinel injection into the raw-string delimiter). `-Werror` on the firmware, pinned library versions, SHA-pinned GitHub Actions.
+**The build system tests itself.** `build_page.py` gzips the CSS and JS byte for byte (no minifier, so the build cannot change what the code means) into PROGMEM arrays served as long-cached `/app.css` and `/app.js`, and a test decompresses them from the generated header and compares them with the sources. `-Werror` on the firmware, pinned library versions, SHA-pinned GitHub Actions.
 
 ---
 

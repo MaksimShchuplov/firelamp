@@ -90,16 +90,37 @@ static void handleRoot() {
     server.sendHeader("Referrer-Policy", "no-referrer");
     server.sendHeader("Content-Security-Policy",
         "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'");
+    // Carries the live parameters and the ?v= of the assets it needs, so it is
+    // never reused from cache: after an OTA it must name the new bundle.
+    server.sendHeader("Cache-Control", "no-cache");
     server.setContentLength(CONTENT_LENGTH_UNKNOWN);
     server.send(200, "text/html", "");
     server.sendContent_P(PAGE);
-    char init[96];
-    snprintf(init, sizeof(init), "<script>pb(%d);pc(%d);pco(%d);psp(%d);pbl(%d);pth(%d);pfx(%d);</script>",
+    char init[128];
+    // Un-hide first (see link_assets() in build_page.py): if app.js failed to
+    // load, pb() throws, and the page should still show with HTML defaults.
+    snprintf(init, sizeof(init), "<script>document.documentElement.classList.remove('ld');pb(%d);pc(%d);pco(%d);psp(%d);pbl(%d);pth(%d);pfx(%d);</script>",
              (int)uiBright, (int)uiContrast, (int)uiCooling, (int)uiSparking,
              (int)uiBlend, (int)uiTheme, (int)uiFx);
     server.sendContent(init);
     server.sendContent("");
 }
+
+// The CSS/JS bundles are gzipped at build time. Every browser the UI targets
+// sends Accept-Encoding: gzip, so there is no plaintext copy to keep in flash.
+// PAGE names each as /app.*?v=<its content hash>; only that exact URL may be
+// cached for good. Any other ?v= (a page from before an OTA) gets the current
+// bytes uncached, so they are never stored under an old version's key.
+static void sendGzAsset(const char *type, const char *ver, const uint8_t *gz, size_t len) {
+    const bool current = server.arg("v") == ver;
+    server.sendHeader("Cache-Control", current ? "public, max-age=31536000, immutable" : "no-cache");
+    server.sendHeader("Content-Encoding", "gzip");
+    server.sendHeader("X-Content-Type-Options", "nosniff");
+    server.send_P(200, type, reinterpret_cast<PGM_P>(gz), len);
+}
+
+static void handleAppCss() { sendGzAsset("text/css", UI_CSS_VER, APP_CSS_GZ, sizeof(APP_CSS_GZ)); }
+static void handleAppJs()  { sendGzAsset("application/javascript", UI_JS_VER, APP_JS_GZ, sizeof(APP_JS_GZ)); }
 
 static void handleSetB() {
     if (!isWebRequest()) return;
@@ -257,6 +278,8 @@ static void handleState() {
 
 void registerBasicHandlers() {
     server.on("/",          handleRoot);
+    server.on("/app.css",   handleAppCss);
+    server.on("/app.js",    handleAppJs);
     server.on("/state",     handleState);
     server.on("/setb",      handleSetB);
     server.on("/setc",      handleSetC);

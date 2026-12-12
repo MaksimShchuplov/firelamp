@@ -79,7 +79,7 @@ static void handleXxx() {
 }
 ```
 
-CSRF exceptions (read-only, no outbound requests): `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/manifest.json`.
+CSRF exceptions (read-only, no outbound requests): `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/manifest.json`, `/icon.png`, `/app.css`, `/app.js`.
 `/debug` keeps the guard — it exposes SSID, heap stats, and all tuning params.
 
 ## Code style

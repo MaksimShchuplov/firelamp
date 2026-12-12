@@ -24,7 +24,7 @@ These rules exist so AI-assisted edits stay scoped: touch one file, load one fil
 | Preset CRUD | `presets.cpp` only |
 | MQTT broker / config | `mqtt.cpp` + `ui/js/mqtt.js` |
 | Manual flash recovery (`/flash`) | `flash.cpp` only |
-| PWA manifest | `pwa.cpp` only |
+| PWA manifest / icon | `pwa.cpp` only (icon source: `ui/icon.svg` → `ui/icon.png`) |
 | Browser poll / offline detection | `ui/js/poll.js` + `ui/js/state.js` |
 | Cross-module signature | `net_helpers.h` + the one relevant `.cpp` |
 
@@ -33,12 +33,12 @@ Never read all files. Never read UI files for C++ changes. `src/page.h` is gener
 ## Module ownership — each module registers its own routes
 
 ```
-handlers.cpp  →  registerBasicHandlers()   — root, state, setb/c/co/sp/bl/theme, reset, info, debug, log, resetwifi
+handlers.cpp  →  registerBasicHandlers()   — root, app.css, app.js, state, setb/c/co/sp/bl/theme, reset, info, debug, log, resetwifi
 presets.cpp   →  registerPresetHandlers()  — getpresets, savepreset, loadpreset, deletepreset
 ota.cpp       →  registerOtaHandlers()     — checkupdate, update; plus startAutoUpdateTask()
 mqtt.cpp      →  registerMqttHandlers()    — setmqtt, getmqtt; plus initMqtt(), serviceMqtt()
 flash.cpp     →  registerFlashHandlers()   — /flash (GET form + POST upload)
-pwa.cpp       →  registerPwaHandlers()     — manifest.json
+pwa.cpp       →  registerPwaHandlers()     — manifest.json, icon.png
 network.cpp   →  startNetwork() / serviceNetwork() — no handlers, just wiring
 params.cpp    →  PARAMS[] registry         — one row per UI param: key, atomic, default, range, side-effect; drives presets + MQTT JSON apply
 ```
@@ -86,7 +86,7 @@ static void handleXxx() {
 }
 ```
 
-CSRF guard exceptions (read-only, no outbound requests): `/` (the page), `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/manifest.json`, and `GET /flash` (the upload form; the `POST` checks the header).
+CSRF guard exceptions (read-only, no outbound requests): `/` (the page), `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/manifest.json`, `/icon.png`, `/app.css`, `/app.js`, and `GET /flash` (the upload form; the `POST` checks the header).
 `/debug` is NOT an exception — it exposes SSID, heap details, and all tuning params, so it keeps the guard.
 
 ## Code style
@@ -134,7 +134,7 @@ Each step is one file. Read only that file.
 ```bash
 make test                            # all suites: C++ (Unity), UI JS (node:test), Python (pytest)
 make mutants                         # re-introduce every fixed UI bug + hunted regressions; each must fail the suite (~2.5 min, also in CI)
-node --check ui/js/<changed>.js      # syntax check any edited JS (it ships minified in PROGMEM)
+node --check ui/js/<changed>.js      # syntax check any edited JS (it ships as one gzipped bundle)
 ```
 
 No hardware needed — everything is native and takes <5 s total. If a change
@@ -142,7 +142,7 @@ touches a header-only helper (`text_utils.h`, `ota_utils.h`, `mqtt_state.h`) or 
 formula mirrored in `test/native/test_main.cpp`, update the test in the same commit.
 
 `test/ui/*.test.js` run the REAL `ui/js` scripts (in `JS_FILES` order, plus
-once as the minified blob that ships) against a virtual clock and a hand-driven
+once as the gzipped bundle that ships) against a virtual clock and a hand-driven
 `fetch` — see `test/ui_harness.js`. When you fix a UI bug, add the test that would
 have caught it AND a mutant in `test/ui_mutants.js` that re-introduces the bug.
 `make mutants` also replays `test/ui_mutants_hunt.json` — plausible regressions an

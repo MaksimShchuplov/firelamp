@@ -225,11 +225,11 @@ function loadUI(options) {
   sandbox.window = sandbox;
   const ctx = vm.createContext(sandbox);
 
-  // opt.bundle: run one pre-built script (the minified blob that ships) instead
+  // opt.bundle: run one pre-built script (the bundle that ships) instead
   // of the individual sources. Mutations target source text, so they do not
   // apply to a bundle.
   if (opt.bundle !== undefined) {
-    vm.runInContext(opt.bundle, ctx, { filename: 'bundle.min.js' });
+    vm.runInContext(opt.bundle, ctx, { filename: 'app.js' });
     return makeApi();
   }
 

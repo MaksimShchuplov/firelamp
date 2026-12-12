@@ -1,9 +1,11 @@
 """
 PlatformIO pre-build script.
-Assembles src/page.h from ui/ source files.
+Assembles src/page.h from ui/ source files: the HTML shell, the CSS and JS
+bundles gzipped byte-for-byte from the sources (no minifier), the manifest
+and the icon.
 Edit files in ui/; never edit src/page.h directly.
 """
-import os, re
+import gzip, hashlib, os, re
 Import("env")  # noqa: F821 — injected by PlatformIO SCons
 
 CSS_FILES = [
@@ -32,94 +34,75 @@ def read(path):
     with open(path, encoding="utf-8") as f:
         return f.read()
 
-def _css_strip_decl_space(s):
-    # Remove the space after ':' in property declarations, but not inside quoted strings.
-    out, i, n = [], 0, len(s)
-    in_str, qc = False, ''
-    while i < n:
-        c = s[i]
-        if in_str:
-            out.append(c)
-            if c == '\\' and i + 1 < n:
-                i += 1; out.append(s[i])
-            elif c == qc:
-                in_str = False
-        elif c in ('"', "'"):
-            in_str, qc = True, c; out.append(c)
-        elif c == ':' and i + 1 < n and s[i + 1] == ' ':
-            out.append(':'); i += 1  # skip the space
-        else:
-            out.append(c)
-        i += 1
-    return ''.join(out)
+def gzip_bytes(text):
+    # mtime=0: the same source gives the same bytes, so page.h only changes
+    # (and the firmware only rebuilds) when a UI file does.
+    return gzip.compress(text.encode("utf-8"), compresslevel=9, mtime=0)
 
-def minify_css(s):
-    s = re.sub(r'/\*.*?\*/', '', s, flags=re.DOTALL)
-    s = re.sub(r'\s+', ' ', s)
-    s = re.sub(r'\s*([{};,])\s*', r'\1', s)
-    s = _css_strip_decl_space(s)
-    return s.strip()
+def asset_version(text):
+    # Content hash, not the git SHA: it changes with an uncommitted UI edit and
+    # stays put across an OTA that did not touch this asset, so the browser
+    # keeps its cached copy.
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:10]
 
-def minify_js(s):
-    out, i, n = [], 0, len(s)
-    while i < n:
-        if s[i:i+2] == '/*':
-            j = s.find('*/', i + 2)
-            i = (j + 2) if j >= 0 else n
-        elif s[i:i+2] == '//':
-            j = s.find('\n', i + 2)
-            i = (j + 1) if j >= 0 else n
-        elif s[i] in ('"', "'", '`'):
-            q = s[i]; out.append(q); i += 1
-            while i < n:
-                c = s[i]; out.append(c); i += 1
-                if c == '\\' and i < n:
-                    out.append(s[i]); i += 1
-                elif c == q:
-                    break
-        else:
-            out.append(s[i]); i += 1
-    lines = ''.join(out).splitlines()
-    return ' '.join(l.strip() for l in lines if l.strip())
-
-def inline_assets(html, css, js):
+def link_assets(html, css_ver, js_ver):
     # index.html lists individual <link> and <script> tags for browser preview;
-    # collapse each run into one inline <style> / <script> for the PROGMEM blob.
-    # The replacement is a lambda so backslashes in css/js (e.g. content:'\1')
-    # are not read as regex group references.
+    # collapse each run into one reference to the gzipped, long-cached bundle.
+    # ?v= changes whenever the content does, so a cached copy is never stale.
     html = re.sub(r'(<link rel=stylesheet href=css/[^>]+>\n?)+',
-                  lambda m: "<style>" + css + "</style>", html, count=1)
+                  "<link rel=stylesheet href=/app.css?v=" + css_ver + ">", html, count=1)
     html = re.sub(r'(<script src=js/[^>]+></script>\n?)+',
-                  lambda m: "<script>" + js + "</script>", html, count=1)
-    return html
+                  "<script src=/app.js?v=" + js_ver + "></script>", html, count=1)
+    # Hidden until the init script handleRoot() appends has applied the live
+    # values: on a first visit the CSS can arrive before the JS, and the browser
+    # would otherwise paint the HTML's default slider positions in between.
+    # Only the served shell gets the class, so a local preview of index.html
+    # is unaffected.
+    assert html.startswith("<!doctype html><html lang=en>")
+    return html.replace("<html lang=en>", "<html lang=en class=ld>", 1)
+
+def c_bytes(name, data):
+    rows = (", ".join("0x%02x" % b for b in data[i:i + 16]) for i in range(0, len(data), 16))
+    return "static const uint8_t {}[] PROGMEM = {{\n{}\n}};\n".format(name, ",\n".join(rows))
 
 def build_page(source, target, env):
     root   = env["PROJECT_DIR"]
     ui     = os.path.join(root, "ui")
     out    = os.path.join(root, "src", "page.h")
 
-    css = minify_css("".join(read(os.path.join(ui, p)) for p in CSS_FILES))
-    js  = minify_js ("".join(read(os.path.join(ui, p)) for p in JS_FILES))
+    # Files are joined with a newline so one file's last line can never run
+    # into the next file's first (a missing ';' before a '(' line would).
+    css = "\n".join(read(os.path.join(ui, p)) for p in CSS_FILES)
+    js  = "\n".join(read(os.path.join(ui, p)) for p in JS_FILES)
+    css_ver, js_ver = asset_version(css), asset_version(js)
 
-    html = inline_assets(read(os.path.join(ui, "index.html")), css, js)
-
+    html = link_assets(read(os.path.join(ui, "index.html")), css_ver, js_ver)
     manifest_json = read(os.path.join(ui, "manifest.json"))
+    with open(os.path.join(ui, "icon.png"), "rb") as f:
+        icon_png = f.read()
 
-    for _name, _blob in (("CSS", css), ("JS", js), ("HTML", html), ("manifest.json", manifest_json)):
+    for _name, _blob in (("HTML", html), ("manifest.json", manifest_json)):
         if ")FLPG" in _blob:
             raise ValueError(
                 "build_page.py: {} contains the raw-string sentinel ')FLPG' — "
                 "rename the FLPG delimiter in build_page.py".format(_name)
             )
 
+    css_gz, js_gz = gzip_bytes(css), gzip_bytes(js)
     page_h = (
         "#pragma once\n"
         "#include <pgmspace.h>\n"
+        "#include <stdint.h>\n"
         "\n"
         "// Generated by build_page.py — do not edit directly.\n"
-        "// Sources: ui/index.html  ui/css/*.css  ui/js/*.js  ui/manifest.json\n"
+        "// Sources: ui/index.html  ui/css/*.css  ui/js/*.js  ui/manifest.json  ui/icon.png\n"
+        '#define UI_CSS_VER "' + css_ver + '"\n'
+        '#define UI_JS_VER "' + js_ver + '"\n'
         'static const char PAGE[] PROGMEM = R"FLPG(' + html.rstrip() + ')FLPG";\n'
         'static const char MANIFEST_JSON[] PROGMEM = R"FLPG(' + manifest_json.rstrip() + ')FLPG";\n'
+        + c_bytes("APP_CSS_GZ", css_gz)
+        + c_bytes("APP_JS_GZ", js_gz)
+        + c_bytes("ICON_PNG", icon_png)
     )
 
     existing = ""
@@ -129,7 +112,8 @@ def build_page(source, target, env):
     if page_h != existing:
         with open(out, "w", encoding="utf-8") as f:
             f.write(page_h)
-        print("build_page.py: wrote src/page.h ({} bytes)".format(len(html)))
+        print("build_page.py: wrote src/page.h (html {} B, css.gz {} B, js.gz {} B, icon {} B)".format(
+            len(html.encode("utf-8")), len(css_gz), len(js_gz), len(icon_png)))
     else:
         print("build_page.py: src/page.h unchanged")
 
