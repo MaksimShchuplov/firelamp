@@ -2,9 +2,10 @@
 #include <stdint.h>
 #include "config.h"
 
-// Frame-timing statistics behind /debug (header-only, unit-tested). The state
-// belongs to LEDTask alone; main.cpp publishes the results to Core 1. ShowTask
-// only hands its two timestamps back.
+// Frame-timing statistics behind /debug, and the order in which a rendered frame
+// goes to the strip (header-only, unit-tested). The state belongs to LEDTask
+// alone; main.cpp publishes the results to Core 1. ShowTask only hands its two
+// timestamps back.
 
 constexpr uint32_t US_PER_SECOND = 1000000;
 constexpr uint32_t US_EMA_MAX    = UINT32_MAX >> FRAME_EMA_SHIFT;
@@ -47,6 +48,51 @@ inline uint8_t blackFrameRun(uint8_t run, bool sentBlack) {
     if (!sentBlack) return 0;
     return run < BLANK_ACK_FRAMES ? (uint8_t)(run + 1) : run;
 }
+
+// A rendered frame's way to the strip. LEDTask calls send() once per frame;
+// `Port` is the hardware side (StripPort in main.cpp), a recording one in the
+// native tests.
+//
+// After setup() exactly one task at a time calls into FastLED: ShowTask for a
+// frame that overlaps (LEDTask renders the next one during its show), LEDTask
+// itself for every other one, a serial frame, and only when no ShowTask frame is
+// outstanding: it has awaited it first. ledsOut[] follows the same rule.
+//
+// A serial frame is shown the way it was before there was a ShowTask: no
+// notification, no task switch, no semaphore; it costs the copy into ledsOut[]
+// and the timing of the show, ~10 µs together (estimated). The fire's period is render + show rounded up to the 1 ms tick, so
+// whatever is added between the two can push a frame past a tick: 1 ms more in
+// 25, a slower fire.
+struct FrameHandOff {
+    template <typename Port>
+    void send(Port &port, uint8_t fxSlot) {
+        const bool afterOverlap = inFlight;
+        if (inFlight) port.awaitShowTask();
+        inFlight = false;
+        port.copyFrame();
+        bool sentBlack = false;
+        if (frameOverlapsShow(fxSlot)) {
+            port.showInShowTask(afterOverlap);
+            inFlight = true;
+        } else {
+            // The frame before this one was ready the moment its show ended,
+            // and so can this one be: the strip still needs its quiet line.
+            // After a serial frame there is the tick delay and a render.
+            if (afterOverlap) port.keepLatchGap();
+            port.showHere();
+            // Only a frame sent to the end counts toward the restart blank, so
+            // an overlapped one, still in flight when send() returns, breaks
+            // the run.
+            sentBlack = port.sentBlack();
+        }
+        blackRun = blackFrameRun(blackRun, sentBlack);
+        if (blackRun >= BLANK_ACK_FRAMES) port.acknowledgeBlank();
+    }
+
+private:
+    bool    inFlight = false;   // ShowTask has a frame that has not been awaited yet
+    uint8_t blackRun = 0;       // blackFrameRun()
+};
 
 struct FrameStats {
     // Render and show are fed separately because they overlap for the effects

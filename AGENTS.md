@@ -83,7 +83,7 @@ void   markDirty();                                 // (globals.h inline) mark N
 - `markDirty()`, `buildHeatPalette()`, `recalcCooling()` — Core 1 only.
 - `windDir[]`, `windTarget[]`, `lastWindChange` — Core 0 only.
 - `heatPalette` uses double-buffer + `seq_cst` atomic index flip (`activePal`).
-- Render code writes `leds[]` only and never calls `FastLED.*`: ShowTask sends `ledsOut[]` while LEDTask renders the next frame.
+- Render code writes `leds[]` only and never calls `FastLED.*`. After `setup()` exactly one task at a time calls into FastLED: ShowTask for overlapped frames (lava, aurora, fireflies: LEDTask renders the next one meanwhile), LEDTask itself for serial frames (fire, bars, blank), and only once it has awaited ShowTask's frame. Only the copy into `ledsOut[]` and the timing of the show (~10 µs together, estimated) go between the fire's render and its show (`FrameHandOff::send()`, `frame_stats.h`).
 
 ## HTTP handler pattern
 

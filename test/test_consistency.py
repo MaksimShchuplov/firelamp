@@ -506,6 +506,19 @@ def test_frame_stats_treat_every_overlay_of_fire_effect_as_no_effect():
     assert set(re.findall(r"\b(is[A-Z]\w*)\.load\(", slot)) == overlays
 
 
+def test_a_frame_during_which_the_mode_changed_is_shown_serially_and_counts_toward_no_effect():
+    # Core 1 can switch the mode between LEDTask's first read and the one inside
+    # fireEffect(). Taking the slot read before the render would overlap a frame
+    # that is already fire (a lava-to-fire switch) or the blank, and average its
+    # render time into an effect that is no longer drawing.
+    loop = _block(_fn_body(_code("main.cpp"), "static void ledTask(void *)"), "for (;;)")
+    assert loop.index("const uint8_t  slotBefore = renderedFxSlot();") < loop.index("fireEffect();") \
+        < loop.index("const uint8_t fxSlot = (renderedFxSlot() == slotBefore) ? slotBefore : FRAME_FX_NONE;") \
+        < loop.index("stats.addRender(fxSlot, start, rendered);") < loop.index("handOff.send(port, fxSlot);") \
+        < loop.index("publishFrameStats(stats, fxSlot);")
+    assert loop.count("fxSlot") == 4 and loop.count("slotBefore") == 3
+
+
 def test_debug_json_fits_its_buffer_with_every_number_at_its_type_maximum():
     # snprintf truncates silently and the result is no longer JSON.
     body = _debug_handler()
@@ -626,22 +639,54 @@ def test_every_frame_the_fire_does_not_draw_restarts_its_warm_up():
 
 
 # ===========================================================================
-# Render / show overlap. LEDTask renders into leds[] while ShowTask sends
-# ledsOut[] through FastLED. The rules below are what keeps the two apart;
-# none of them can be exercised without the hardware.
+# Render / show overlap. LEDTask renders into leds[]; ledsOut[] goes to the
+# strip through FastLED, from ShowTask for the frames LEDTask renders the next
+# one behind, from LEDTask itself for every other (serial) frame. The order of
+# the steps is FrameHandOff::send() in frame_stats.h, run natively against a
+# model of the two tasks; what the steps do on the lamp is StripPort in
+# main.cpp, which nothing but the hardware can exercise and these tests pin.
 # ===========================================================================
 
 def _code(name):
     return re.sub(r"//[^\n]*", "", _src(name))
 
 
+def _block(code, opener):
+    """The braces-balanced body that follows `opener` (a nested function or a struct)."""
+    start = code.index("{", code.index(opener)) + 1
+    depth = 1
+    for i in range(start, len(code)):
+        depth += {"{": 1, "}": -1}.get(code[i], 0)
+        if depth == 0:
+            return code[start:i]
+    raise AssertionError("unbalanced block after %r" % opener)
+
+
+def _statements(body):
+    return [st.strip() for st in re.sub(r"\s+", " ", body).split(";") if st.strip()]
+
+
 _FASTLED_CALL = re.compile(r"\bFastLED\.\w+(?=\s*[<(])")
+_TASK_SWITCH = re.compile(r"\b(xTaskNotify\w*|ulTaskNotify\w*|xSemaphore\w+|xQueue\w+|vTaskDelay\w*|delay|yield)\s*\(")
 
 
-def test_fastled_is_driven_only_by_show_task_after_setup():
-    # FastLED.show() reads the scale and rewrites the dither mode while LEDTask
-    # is rendering, and FastLED.clear() clears the registered array, the frame
-    # being sent: one FastLED call in the render path is a race or a black flash.
+def _strip_port():
+    return _block(_code("main.cpp"), "struct StripPort {")
+
+
+def test_fastled_is_driven_by_one_led_task_at_a_time_after_setup():
+    # FastLED.show() reads the scale and rewrites the dither mode, and
+    # FastLED.clear() clears the registered array, the frame being sent: one
+    # FastLED call in the render path, or from the task that does not hold the
+    # frame, is a race or a black flash. ShowTask shows the overlapped frames,
+    # LEDTask the serial ones (StripPort::showHere), each when the other is not
+    # inside FastLED; FrameHandOff::send() orders that and is tested natively.
+    main = _code("main.cpp")
+    port = _strip_port()
+    show_here = _block(port, "void showHere()")
+    assert _FASTLED_CALL.findall(port) == ["FastLED.show"]
+    assert _FASTLED_CALL.findall(show_here) == ["FastLED.show"]
+    assert _FASTLED_CALL.findall(_fn_body(main, "static void showTask(void *)")) == ["FastLED.show"]
     allowed = {
         "main.cpp": ("static void showTask(void *)", "void setup()"),
         "boot.cpp": ("static void blankStripBeforeParking()",),
@@ -649,16 +694,87 @@ def test_fastled_is_driven_only_by_show_task_after_setup():
     }
     for path in sorted((_ROOT / "src").glob("*.cpp")):
         code = _code(path.name)
+        if path.name == "main.cpp":
+            code = code.replace(show_here, "")
         for signature in allowed.get(path.name, ()):
             body = _fn_body(code, signature)
             assert _FASTLED_CALL.search(body), "%s: %s no longer drives FastLED" % (path.name, signature)
             code = code.replace(body, "")
-        assert not _FASTLED_CALL.findall(code), "%s: FastLED called outside ShowTask / setup" % path.name
+        assert not _FASTLED_CALL.findall(code), \
+            "%s: FastLED called outside ShowTask / StripPort::showHere / setup" % path.name
+    for header in sorted((_ROOT / "src").glob("*.h")):
+        assert not _FASTLED_CALL.findall(_code(header.name)), header.name
     # The one call left in fire.cpp is the fallback for a lamp with no LEDTask.
     blank = _fn_body(_code("fire.cpp"), "void blankStripForRestart()")
     assert _FASTLED_CALL.findall(blank) == ["FastLED.clear"]
     assert blank.index("if (!ledTaskHandle)") < blank.index("FastLED.clear(true)")
     assert blank.index("return;") < blank.index("isBlanking.store(true)")
+
+    # ShowTask never calls FastLED unless notified, and reports every frame it has shown.
+    show = _statements(_block(_fn_body(main, "static void showTask(void *)"), "for (;;)"))
+    assert show == [
+        "ulTaskNotifyTake(pdTRUE, portMAX_DELAY)",
+        "if (s_showLatchGap) keepLatchGap()",
+        "const uint8_t scale = s_showScale",
+        "s_showStartUs = micros()",
+        "FastLED.show(scale)",
+        "s_showEndUs = micros()",
+        "xSemaphoreGive(s_showDone)",
+    ], show
+    # One notification, one frame: sent only for an overlapped frame, and
+    # collected only by the wait that FrameHandOff::send() puts before LEDTask's
+    # next copy or show.
+    assert main.count("xTaskNotifyGive(") == 1 and main.count("xSemaphoreTake(") == 1
+    assert main.count("xSemaphoreGive(") == 1 and main.count("ulTaskNotifyTake(") == 1
+    assert _statements(_block(port, "void showInShowTask(bool afterOverlap)")) == [
+        "s_showScale = appliedRaw.load(std::memory_order_relaxed)",
+        "s_showLatchGap = afterOverlap",
+        "xTaskNotifyGive(showTaskHandle)",
+    ]
+    # A hung transmission must leave LEDTask blocked, so its watchdog fires: no
+    # timeout on the wait for ShowTask, and FastLED's own wait is portMAX_DELAY.
+    assert _statements(_block(port, "void awaitShowTask()")) == [
+        "xSemaphoreTake(s_showDone, portMAX_DELAY)",
+        "stats.addShow(s_showStartUs, s_showEndUs)",
+    ]
+    assert "FASTLED_RMT_MAX_TICKS_FOR_GTX_SEM" not in _src("main.cpp") + _src("config.h") \
+        + (_ROOT / "platformio.ini").read_text()
+
+
+def test_a_serial_frame_is_shown_by_led_task_itself_without_a_hand_off():
+    # The fire's period is render + show rounded up to the 1 ms tick. A
+    # notification, two task switches and a semaphore between the two were
+    # enough to push a fire frame past a tick on a lamp whose render + show ends
+    # just short of one: 1 ms more in 25. The copy and the timing are all that is left.
+    port = _strip_port()
+    assert _statements(_block(port, "void showHere()")) == [
+        "const uint32_t start = micros()",
+        "FastLED.show(appliedRaw.load(std::memory_order_relaxed))",
+        "stats.addShow(start, micros())",
+    ]
+    assert _statements(_block(port, "void copyFrame()")) == ["memcpy(ledsOut, leds, sizeof(ledsOut))"]
+    for method in ("void showHere()", "void copyFrame()", "void keepLatchGap()", "bool sentBlack()",
+                   "void acknowledgeBlank()"):
+        assert not _TASK_SWITCH.search(_block(port, method)), "StripPort::%s must not block or wake a task" % method
+    # LEDTask's loop: render, the hand-off, the statistics, the tick delay. Nothing
+    # that shows, copies or wakes a task outside FrameHandOff::send().
+    loop = _statements(_block(_fn_body(_code("main.cpp"), "static void ledTask(void *)"), "for (;;)"))
+    assert loop[-5:] == [
+        "stats.addRender(fxSlot, start, rendered)",
+        "handOff.send(port, fxSlot)",
+        "publishFrameStats(stats, fxSlot)",
+        "esp_task_wdt_reset()",
+        "vTaskDelay(pdMS_TO_TICKS(1))",
+    ], loop
+    task = _fn_body(_code("main.cpp"), "static void ledTask(void *)")
+    assert re.search(r"FrameStats\s+stats;\s*FrameHandOff\s+handOff;\s*StripPort\s+port\{stats\};", task)
+    assert len(_TASK_SWITCH.findall(task)) == 1 and "memcpy" not in task and "showTaskHandle" not in task
+    # The order of the steps is run natively (test_main.cpp, FrameHandOff); here,
+    # that the serial branch is the one that does not reach ShowTask.
+    send = _block(_code("frame_stats.h"), "void send(Port &port, uint8_t fxSlot)")
+    overlapped, serial = send[send.index("if (frameOverlapsShow(fxSlot)) {"):].split("} else {", 1)
+    assert "port.showInShowTask(afterOverlap);" in overlapped and "showHere" not in overlapped
+    assert "port.showHere();" in serial and "ShowTask" not in serial
 
 
 def test_the_strip_is_registered_as_leds_out_and_rendered_as_leds():
@@ -669,14 +785,16 @@ def test_the_strip_is_registered_as_leds_out_and_rendered_as_leds():
         uses = [line.strip() for line in code.splitlines() if "ledsOut" in line]
         assert all("calculate_unscaled_power_mW(ledsOut, NUM_LEDS)" in u for u in uses), \
             "%s: render code may only read ledsOut[], for the power estimate: %r" % (name, uses)
-    task = _fn_body(_code("main.cpp"), "static void ledTask(void *)")
-    # Copy only once the previous frame is out, then hand over.
-    assert task.index("if (showing) awaitShow(stats);") < task.index("memcpy(ledsOut, leds, sizeof(ledsOut));") \
-        < task.index("xTaskNotifyGive(showTaskHandle);")
-    assert "showing = frameOverlapsShow(fxSlot);" in task
-    # A hung transmission must leave LEDTask blocked, so its watchdog fires.
-    assert "xSemaphoreTake(s_showDone, portMAX_DELAY);" in _fn_body(_code("main.cpp"), "static void awaitShow(")
-    assert task.index("esp_task_wdt_reset();") < task.index("vTaskDelay(pdMS_TO_TICKS(1));")
+    # After setup() the copy in StripPort::copyFrame() is the only write, and
+    # FrameHandOff::send() makes it only once ShowTask's frame is out.
+    after_setup = _code("main.cpp")
+    after_setup = after_setup.replace(_fn_body(after_setup, "void setup()"), "")
+    uses = [line.strip() for line in after_setup.splitlines() if "ledsOut" in line]
+    assert uses == [
+        "CRGB     ledsOut[NUM_LEDS];",
+        "for (const CRGB &c : ledsOut)",
+        "void copyFrame() { memcpy(ledsOut, leds, sizeof(ledsOut)); }",
+    ], uses
 
 
 def test_show_task_outranks_led_task_on_the_same_core():
@@ -687,27 +805,41 @@ def test_show_task_outranks_led_task_on_the_same_core():
     led = re.search(r'xTaskCreatePinnedToCore\(ledTask, "LEDTask", LEDTASK_STACK_BYTES, NULL,\s*'
                     r'LEDTASK_PRIORITY, &ledTaskHandle, (\d)\)', setup)
     assert show and led and show.group(1) == led.group(1) == "0"
-    assert show.start() < led.start(), "LEDTask notifies ShowTask from its first frame"
+    assert show.start() < led.start(), "LEDTask may notify ShowTask from its first frame"
     # The first show stays in setup(), on Core 1: that is where the driver allocates its interrupt.
     assert setup.index("FastLED.clear(true);") < show.start()
     assert _define("SHOWTASK_STACK_BYTES") >= 4096
+    # LEDTask runs the same FastLED.show() for serial frames, under its own frame and the renderers'.
+    assert _define("LEDTASK_STACK_BYTES") >= _define("SHOWTASK_STACK_BYTES")
     assert _define("STRIP_LATCH_US") >= 280, "WS2812B reset time"
 
 
 def test_only_a_frame_that_follows_an_overlapped_one_is_held_for_the_latch_gap():
-    # A frame shown without overlap follows the previous show by LEDTask's tick
-    # delay and its render, as it always did. Held for the gap as well, a fire
-    # frame can miss the next tick: 1 ms more on its period, a slower fire.
-    show = _fn_body(_code("main.cpp"), "static void showTask(void *)")
-    gap = re.search(r"if \(s_showLatchGap\)\s*while \(micros\(\) - s_showEndUs < STRIP_LATCH_US\) \{\}", show)
-    assert gap, "the latch gap must depend on s_showLatchGap"
-    assert show.count("STRIP_LATCH_US") == 1
-    assert show.index("ulTaskNotifyTake(") < gap.start() < show.index("FastLED.show(scale);")
-    task = _fn_body(_code("main.cpp"), "static void ledTask(void *)")
-    # `showing` still describes the previous frame where the flag is taken from it.
-    assert task.index("if (showing) awaitShow(stats);") < task.index("s_showLatchGap = showing;") \
-        < task.index("xTaskNotifyGive(showTaskHandle);") < task.index("showing = frameOverlapsShow(fxSlot);")
-    assert _code("main.cpp").count("s_showLatchGap =") == 1
+    # A frame that follows a serial one comes after LEDTask's tick delay and its
+    # render, as it always did. Held for the gap as well, a fire frame can miss
+    # the next tick: 1 ms more on its period, a slower fire. A frame that follows
+    # an overlapped one can be ready the moment that show ends, and is held by
+    # whichever task shows it.
+    main = _code("main.cpp")
+    assert _statements(_block(main, "static void keepLatchGap()")) == \
+        ["while (micros() - s_showEndUs < STRIP_LATCH_US) {}"]
+    assert main.count("STRIP_LATCH_US") == 1
+    assert main.count("keepLatchGap()") == 4, "definition, ShowTask, StripPort's method and its forwarding call"
+    show = _fn_body(main, "static void showTask(void *)")
+    assert show.index("ulTaskNotifyTake(") < show.index("if (s_showLatchGap) keepLatchGap();") \
+        < show.index("FastLED.show(scale);")
+    port = _strip_port()
+    assert _statements(_block(port, "void keepLatchGap()")) == ["::keepLatchGap()"]
+    assert main.count("s_showLatchGap =") == 1 and "s_showLatchGap = afterOverlap;" in port
+    # The gap is kept only after an overlapped frame, so it counts from the end
+    # of ShowTask's show; LEDTask times its own show without touching it.
+    ends = re.findall(r"FastLED\.show\(scale\);\s*s_showEndUs = micros\(\);", main)
+    assert len(ends) == main.count("s_showEndUs =") == 1, "written by ShowTask only"
+    send = _block(_code("frame_stats.h"), "void send(Port &port, uint8_t fxSlot)")
+    assert send.index("const bool afterOverlap = inFlight;") < send.index("if (inFlight) port.awaitShowTask();") \
+        < send.index("port.showInShowTask(afterOverlap);") < send.index("if (afterOverlap) port.keepLatchGap();") \
+        < send.index("port.showHere();")
+    assert send.count("keepLatchGap") == 1
 
 
 def test_restart_blanking_waits_for_the_black_frame_in_the_safe_order():
@@ -718,15 +850,24 @@ def test_restart_blanking_waits_for_the_black_frame_in_the_safe_order():
     # The last bit being out is not the frame being latched: no reset before the strip has taken it over.
     assert blank.index("while (!stripBlanked.load()") < blank.index("delayMicroseconds(STRIP_LATCH_US);")
     assert "if (isBlanking.load()) {" in _fire_effect_body()
-    task = _fn_body(_code("main.cpp"), "static void ledTask(void *)")
-    ack = task.index("if (blackRun >= BLANK_ACK_FRAMES) stripBlanked.store(true);")
-    serial = task.index("if (!showing) {")
-    judged = task.index("sentBlack = isBlanking.load(std::memory_order_relaxed) && stripIsDark();")
-    assert serial < task.index("awaitShow(stats);", serial) < judged < task.index("}", judged) \
-        < task.index("blackRun = blackFrameRun(blackRun, sentBlack);") < ack, \
+    # Black frames count only when LEDTask sent them itself, to the end: the
+    # answer is judged after its own FastLED.show() has returned, by what was
+    # sent. An overlapped frame is still in flight, lit or not, and breaks the run
+    # (the order is also run natively, test_main.cpp).
+    send = _block(_code("frame_stats.h"), "void send(Port &port, uint8_t fxSlot)")
+    branch = send.index("} else {")
+    assert send.index("bool sentBlack = false;") < send.index("if (frameOverlapsShow(fxSlot)) {") < branch \
+        < send.index("port.showHere();") < send.index("sentBlack = port.sentBlack();") \
+        < send.index("blackRun = blackFrameRun(blackRun, sentBlack);") \
+        < send.index("if (blackRun >= BLANK_ACK_FRAMES) port.acknowledgeBlank();"), \
         "the acknowledgement must follow the completed show of black frames sent without overlap"
-    # Every frame is counted, so an overlapped (lit) frame breaks the run too.
-    assert task.index("bool sentBlack = false;") < serial
+    assert send.count("sentBlack =") == 2 and send.count("blackRun =") == 1
+    port = _strip_port()
+    assert _statements(_block(port, "bool sentBlack()")) == \
+        ["return isBlanking.load(std::memory_order_relaxed) && stripIsDark()"]
+    assert _statements(_block(port, "void acknowledgeBlank()")) == ["stripBlanked.store(true)"]
+    dark = _statements(_block(_code("main.cpp"), "static bool stripIsDark()"))
+    assert dark == ["for (const CRGB &c : ledsOut) if (c.r | c.g | c.b) return false", "return true"], dark
     assert _src("main.cpp").count("stripBlanked.store(") == 1
     # One black frame can be cut short by the driver and still be reported sent.
     assert _define("BLANK_ACK_FRAMES") >= 2

@@ -9,9 +9,10 @@
 // ---- LED buffers -----------------------------------------------------------
 // leds[] is the render buffer: LEDTask only, and it must persist between frames
 // because every renderer blends into it. ledsOut[] is the array registered with
-// FastLED, a copy LEDTask makes of each finished frame for ShowTask to send, so
-// the next frame can be rendered during the transmission. Render code never
-// writes ledsOut[]; Core 1 may read it for the power estimate.
+// FastLED, a copy LEDTask makes of each finished frame, so that the next one
+// can be rendered while ShowTask sends it (lava, aurora, fireflies; every other
+// frame LEDTask sends itself). Render code never writes ledsOut[]; Core 1 may
+// read it for the power estimate.
 extern CRGB    leds[NUM_LEDS];
 extern CRGB    ledsOut[NUM_LEDS];
 extern uint8_t heat[ROWS][COLUMNS];
@@ -90,14 +91,14 @@ extern std::atomic<uint8_t>  otaProgress;    // 0-100 during OTA download
 // statistic for display, nothing is published through them, and no decision
 // depends on two of them belonging to the same frame.
 extern std::atomic<uint32_t> frameRenderUs;          // updateWind() + fireEffect(), moving average
-extern std::atomic<uint32_t> frameShowUs;            // FastLED.show(), timed in ShowTask, moving average
+extern std::atomic<uint32_t> frameShowUs;            // FastLED.show(), timed by the task that makes the call, moving average
 extern std::atomic<uint32_t> framePeriodUs;          // start of one show to the start of the next, moving average
 extern std::atomic<uint32_t> frameRenderPeakUs;      // slowest render in the last FRAME_PEAK_WINDOW..2x frames
 extern std::atomic<uint32_t> fxRenderUs[FX_COUNT];   // render average per effect; 0 until that effect has drawn a frame
 
 // ---- Task handles ----------------------------------------------------------
 extern TaskHandle_t ledTaskHandle;   // set in setup(); used for stack watermark queries
-extern TaskHandle_t showTaskHandle;  // likewise; LEDTask also notifies it with each frame
+extern TaskHandle_t showTaskHandle;  // likewise; LEDTask also notifies it with each overlapped frame
 // Consecutive crashes that led to THIS boot. Written once by safeBootCheck() on
 // Core 1 before any reader exists; read by /info. A RAM copy is needed because
 // markBootSuccess() zeroes the NVS counter once the firmware proves stable.

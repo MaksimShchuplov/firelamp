@@ -5,6 +5,7 @@
 
 #include <unity.h>
 #include <cmath>
+#include <string>
 
 #include "arduino_stub.h"
 
@@ -651,6 +652,206 @@ void test_restart_blank_is_acknowledged_only_after_black_frames_in_a_row() {
         TEST_ASSERT_TRUE(run >= BLANK_ACK_FRAMES);
     }
     TEST_ASSERT_EQUAL_UINT8(0, blackFrameRun(run, false));
+}
+
+// ---- FrameHandOff: which task shows a frame, and in what order ---------------
+
+// Writes down what send() asks of the hardware.
+struct RecordingPort {
+    std::string trace;
+    bool        black = false;   // what the strip was sent, as StripPort::sentBlack() judges it
+    int         acks = 0;
+    void awaitShowTask()                   { trace += "await "; }
+    void copyFrame()                       { trace += "copy "; }
+    void keepLatchGap()                    { trace += "gap "; }
+    void showInShowTask(bool afterOverlap) { trace += afterOverlap ? "task+gap " : "task "; }
+    void showHere()                        { trace += "show "; }
+    bool sentBlack()                       { trace += "black? "; return black; }
+    void acknowledgeBlank()                { trace += "ack "; acks++; }
+};
+
+static std::string sendOne(FrameHandOff &h, RecordingPort &port, uint8_t fxSlot) {
+    port.trace.clear();
+    h.send(port, fxSlot);
+    return port.trace;
+}
+
+// The fire's period is render + show rounded up to the tick. Sent through
+// ShowTask, a fire frame paid a notification, two task switches and a semaphore
+// on top, enough to cross a tick on a lamp whose render + show ends just
+// short of one: every such frame 1 ms longer, a fire up to 4 % slower.
+void test_a_serial_frame_is_shown_by_led_task_with_nothing_but_the_copy() {
+    for (uint8_t fxSlot : {(uint8_t)FX_FIRE, FRAME_FX_NONE}) {
+        FrameHandOff h;
+        RecordingPort port;
+        for (int i = 0; i < 5; i++)
+            TEST_ASSERT_EQUAL_STRING("copy show black? ", sendOne(h, port, fxSlot).c_str());
+    }
+}
+
+void test_an_overlapped_frame_goes_to_show_task_and_is_awaited_before_the_next_copy() {
+    for (uint8_t fx : {(uint8_t)FX_LAVA, (uint8_t)FX_AURORA, (uint8_t)FX_FIREFLIES}) {
+        FrameHandOff h;
+        RecordingPort port;
+        // Nothing is in flight before the first frame, and nothing to keep a gap from.
+        TEST_ASSERT_EQUAL_STRING("copy task ", sendOne(h, port, fx).c_str());
+        for (int i = 0; i < 5; i++)
+            TEST_ASSERT_EQUAL_STRING("await copy task+gap ", sendOne(h, port, fx).c_str());
+    }
+}
+
+void test_a_serial_frame_after_an_overlapped_one_awaits_it_and_keeps_the_latch_gap() {
+    FrameHandOff h;
+    RecordingPort port;
+    sendOne(h, port, FX_LAVA);
+    // LEDTask may enter FastLED only once ShowTask's frame is out, and that
+    // frame's show has only just ended: the strip needs its quiet line.
+    TEST_ASSERT_EQUAL_STRING("await copy gap show black? ", sendOne(h, port, FX_FIRE).c_str());
+    // From here on the fire is on its own: no wait, no gap, no ShowTask.
+    TEST_ASSERT_EQUAL_STRING("copy show black? ", sendOne(h, port, FX_FIRE).c_str());
+    TEST_ASSERT_EQUAL_STRING("copy show black? ", sendOne(h, port, FRAME_FX_NONE).c_str());
+    // A frame after a serial one is not held, whichever task shows it.
+    TEST_ASSERT_EQUAL_STRING("copy task ", sendOne(h, port, FX_AURORA).c_str());
+    TEST_ASSERT_EQUAL_STRING("await copy task+gap ", sendOne(h, port, FX_AURORA).c_str());
+    TEST_ASSERT_EQUAL_STRING("await copy gap show black? ", sendOne(h, port, FRAME_FX_NONE).c_str());
+}
+
+void test_restart_blank_is_acknowledged_after_black_frames_led_task_sent_to_the_end() {
+    FrameHandOff h;
+    RecordingPort port;
+    port.black = true;
+    // An overlapped frame is still in flight when send() returns, whatever it
+    // holds: it is never asked about and never counted.
+    TEST_ASSERT_EQUAL_STRING("copy task ", sendOne(h, port, FX_LAVA).c_str());
+    TEST_ASSERT_EQUAL_STRING("await copy task+gap ", sendOne(h, port, FX_LAVA).c_str());
+    // The first black frame is judged after its show, and is not yet an answer.
+    TEST_ASSERT_EQUAL_STRING("await copy gap show black? ", sendOne(h, port, FRAME_FX_NONE).c_str());
+    for (int sent = 2; sent < BLANK_ACK_FRAMES; sent++)
+        TEST_ASSERT_EQUAL_STRING("copy show black? ", sendOne(h, port, FRAME_FX_NONE).c_str());
+    TEST_ASSERT_EQUAL_INT(0, port.acks);
+    TEST_ASSERT_EQUAL_STRING("copy show black? ack ", sendOne(h, port, FRAME_FX_NONE).c_str());
+    // The strip stays blanked through a whole portal upload: the answer holds.
+    for (int i = 0; i < 2000; i++)
+        TEST_ASSERT_EQUAL_STRING("copy show black? ack ", sendOne(h, port, FRAME_FX_NONE).c_str());
+
+    // A lit frame starts the count over...
+    port.black = false;
+    TEST_ASSERT_EQUAL_STRING("copy show black? ", sendOne(h, port, FX_FIRE).c_str());
+    port.black = true;
+    for (int sent = 1; sent < BLANK_ACK_FRAMES; sent++)
+        TEST_ASSERT_EQUAL_STRING("copy show black? ", sendOne(h, port, FRAME_FX_NONE).c_str());
+    // ...and so does an overlapped one, one frame short of the answer.
+    TEST_ASSERT_EQUAL_STRING("copy task ", sendOne(h, port, FX_FIREFLIES).c_str());
+    for (int sent = 1; sent < BLANK_ACK_FRAMES; sent++)
+        TEST_ASSERT_EQUAL_STRING("await copy gap show black? ", sendOne(h, port, FRAME_FX_NONE).c_str());
+    TEST_ASSERT_EQUAL_STRING("copy show black? ack ", sendOne(h, port, FRAME_FX_NONE).c_str());
+}
+
+// The two LED tasks and the strip on a virtual clock. It fails the test the
+// moment a step breaks a rule, whatever the order of the frames.
+struct StripModel {
+    static constexpr uint32_t SHOW_US = 24600;
+    uint32_t now = 0;
+    bool     showTaskBusy = false;      // notified, not awaited yet
+    uint32_t showTaskEnd = 0;           // when its FastLED.show() returns
+    bool     lineUsed = false;
+    uint32_t lineFreeAt = 0;            // end of the latest show
+    bool     lastOverlapped = false;
+    bool     sendingSerial = false;     // the frame in send() right now
+    bool     shownHere = false;
+    bool     black = false;
+    int      blackSerialRun = 0;        // black frames LEDTask sent to the end, in a row
+    int      showsByLedTask = 0, showsByShowTask = 0, acks = 0;
+
+    void startShow(uint32_t start) {
+        // After an overlapped frame nothing else guarantees the strip its pause.
+        if (lineUsed && lastOverlapped) TEST_ASSERT_TRUE(start - lineFreeAt >= STRIP_LATCH_US);
+        lineUsed   = true;
+        lineFreeAt = start + SHOW_US;
+    }
+    void awaitShowTask() {
+        TEST_ASSERT_TRUE(showTaskBusy);
+        if (now < showTaskEnd) now = showTaskEnd;
+        showTaskBusy = false;
+    }
+    void copyFrame() { TEST_ASSERT_FALSE(showTaskBusy); }   // ledsOut[] is the frame being sent
+    void keepLatchGap() {
+        TEST_ASSERT_FALSE(showTaskBusy);
+        // Holding a frame that follows a serial one could cost the fire a tick.
+        TEST_ASSERT_TRUE(lastOverlapped);
+        if (now - lineFreeAt < STRIP_LATCH_US) now = lineFreeAt + STRIP_LATCH_US;
+    }
+    void showInShowTask(bool afterOverlap) {
+        TEST_ASSERT_FALSE(sendingSerial);
+        TEST_ASSERT_FALSE(showTaskBusy);
+        TEST_ASSERT_EQUAL(lastOverlapped, afterOverlap);
+        const uint32_t start = (afterOverlap && now - lineFreeAt < STRIP_LATCH_US) ? lineFreeAt + STRIP_LATCH_US : now;
+        startShow(start);
+        showTaskEnd    = start + SHOW_US;
+        showTaskBusy   = true;
+        lastOverlapped = true;
+        blackSerialRun = 0;
+        showsByShowTask++;
+    }
+    void showHere() {
+        TEST_ASSERT_TRUE(sendingSerial);
+        TEST_ASSERT_FALSE(showTaskBusy);   // two tasks inside FastLED
+        startShow(now);
+        now += SHOW_US;
+        lastOverlapped = false;
+        shownHere      = true;
+        showsByLedTask++;
+    }
+    bool sentBlack() {
+        TEST_ASSERT_TRUE(shownHere);       // judged only once the frame is out
+        blackSerialRun = black ? blackSerialRun + 1 : 0;
+        return black;
+    }
+    void acknowledgeBlank() {
+        TEST_ASSERT_TRUE(blackSerialRun >= BLANK_ACK_FRAMES);
+        acks++;
+    }
+};
+
+void test_hand_off_keeps_one_task_in_fastled_and_the_latch_gap_in_any_order_of_frames() {
+    const uint8_t slots[] = {FX_FIRE, FX_LAVA, FX_AURORA, FX_FIREFLIES, FRAME_FX_NONE};
+    FrameHandOff h;
+    StripModel   m;
+    uint32_t     rnd = 12345;
+    int          serial = 0, overlapped = 0, expectedAcks = 0;
+    for (int i = 0; i < 20000; i++) {
+        rnd = rnd * 1664525u + 1013904223u;
+        // Runs of one mode with single odd frames in between, as on the lamp.
+        const uint8_t fxSlot = slots[((rnd >> 24) % 7 < 5) ? (i / 37) % 5 : (rnd >> 16) % 5];
+        m.black = (rnd >> 8) % 3 != 0;
+        m.now += 200 + (rnd >> 20) % 9000;   // the render, shorter and longer than a show's tail
+        m.sendingSerial = !frameOverlapsShow(fxSlot);
+        m.shownHere     = false;
+        const uint32_t before = m.now;
+        const bool     wasBusy = m.showTaskBusy;
+        const int      acksBefore = m.acks;
+        h.send(m, fxSlot);
+        if (m.sendingSerial) {
+            serial++;
+            TEST_ASSERT_TRUE(m.shownHere);
+            TEST_ASSERT_FALSE(m.showTaskBusy);
+            // Nothing in flight before it: the show starts where the render
+            // ended. The copy is the only step in between, and the model's
+            // costs nothing.
+            if (!wasBusy) TEST_ASSERT_EQUAL_UINT32(before + StripModel::SHOW_US, m.now);
+            if (m.blackSerialRun >= BLANK_ACK_FRAMES) expectedAcks++;
+            TEST_ASSERT_EQUAL_INT(m.blackSerialRun >= BLANK_ACK_FRAMES, m.acks - acksBefore);
+        } else {
+            overlapped++;
+            TEST_ASSERT_TRUE(m.showTaskBusy);
+            TEST_ASSERT_EQUAL_INT(acksBefore, m.acks);
+        }
+        m.now += 1000 - m.now % 1000;        // vTaskDelay(1): on to the next tick
+    }
+    TEST_ASSERT_EQUAL_INT(serial, m.showsByLedTask);
+    TEST_ASSERT_EQUAL_INT(overlapped, m.showsByShowTask);
+    TEST_ASSERT_EQUAL_INT(expectedAcks, m.acks);
+    TEST_ASSERT_TRUE(serial > 5000 && overlapped > 5000 && expectedAcks > 500);
 }
 
 void test_frame_stats_period_is_show_to_show_when_render_overlaps_it() {
@@ -1546,6 +1747,11 @@ int main() {
     RUN_TEST(test_overlay_frames_count_toward_no_effect);
     RUN_TEST(test_only_the_time_based_effects_render_during_the_show);
     RUN_TEST(test_restart_blank_is_acknowledged_only_after_black_frames_in_a_row);
+    RUN_TEST(test_a_serial_frame_is_shown_by_led_task_with_nothing_but_the_copy);
+    RUN_TEST(test_an_overlapped_frame_goes_to_show_task_and_is_awaited_before_the_next_copy);
+    RUN_TEST(test_a_serial_frame_after_an_overlapped_one_awaits_it_and_keeps_the_latch_gap);
+    RUN_TEST(test_restart_blank_is_acknowledged_after_black_frames_led_task_sent_to_the_end);
+    RUN_TEST(test_hand_off_keeps_one_task_in_fastled_and_the_latch_gap_in_any_order_of_frames);
     RUN_TEST(test_frame_stats_period_is_show_to_show_when_render_overlaps_it);
     RUN_TEST(test_frame_stats_split_render_show_and_period);
     RUN_TEST(test_frame_stats_are_unaffected_by_the_micros_wrap);

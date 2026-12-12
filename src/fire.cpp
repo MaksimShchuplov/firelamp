@@ -47,9 +47,9 @@ void buildHeatPalette() {
 //  BRIGHTNESS
 // =============================================================================
 
-// Only records the scale: LEDTask hands appliedRaw to ShowTask with each frame,
-// and ShowTask applies it. FastLED's own brightness and dither state must not be
-// written from here, FastLED.show() may be running in ShowTask at this moment.
+// Only records the scale: the task that shows the frame passes appliedRaw to
+// FastLED.show(). FastLED's own brightness and dither state must not be written
+// from here, FastLED.show() may be running in ShowTask at this moment.
 void applyBrightness() {
     const uint8_t raw = brightToRaw(uiBright.load(std::memory_order_relaxed));
     if (raw != appliedRaw) appliedRaw = raw;

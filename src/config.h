@@ -54,31 +54,45 @@
 #define BLEND_MAX           255
 
 // ---- Task / system ---------------------------------------------------------
-#define LEDTASK_STACK_BYTES     8192    // measured watermark ~3.2 KB; 8 KB gives 2× headroom
+// LEDTask renders, and calls FastLED.show() itself for the fire, the bars and
+// the blank. Its deepest call chains in the linked image (frame sizes summed
+// along the call graph, ledTask()'s own 288 B included; computed, not measured
+// on the lamp): the renderers ~1.5 KB, FastLED.show() ~1.2 KB down to the
+// FreeRTOS blocking path. Every task carries ~0.5 KB more for an interrupt
+// frame and the coprocessor save area. The worst case is a path that should
+// never run: the IDF logs an error from under rmt_set_gpio() for an invalid pin
+// or channel, and that print (esp_log_write → vprintf → _vfprintf_r, whose own
+// frame is 784 B) brings the show chain to ~2.8 KB, ~3.9 KB if stdout is
+// unbuffered (newlib then runs a second _vfprintf_r under __sbprintf; whether
+// it is, is not known), ~4.4 KB with the interrupt frame. LED_PIN is a
+// compile-time constant, so the message is not expected, but it must not turn
+// into a stack overflow. A use of ~3.2 KB was measured in June 2026, on an
+// older build whose LEDTask also rendered and called FastLED.show() itself; the
+// chains above add up to only ~2 KB for that path, so the count misses ~1.2 KB
+// for reasons not known and the worst case may be nearer 5.6 KB of the 8192.
+// /debug led_stack_free reports the real headroom.
+#define LEDTASK_STACK_BYTES     8192
 // Both LED tasks are pinned to Core 0. ShowTask must outrank LEDTask: a frame
-// handed over starts at once, and LEDTask runs only while ShowTask is blocked,
-// which is what keeps the two from ever being inside FastLED or ledsOut[] together.
+// handed over starts at once, and while ShowTask has a frame LEDTask runs only
+// when ShowTask is blocked inside the driver. LEDTask calls FastLED itself only
+// for the frames it does not hand over, once it has awaited the one it did
+// (FrameHandOff, frame_stats.h), so the two are never inside FastLED or
+// ledsOut[] together.
 #define LEDTASK_PRIORITY        1
 #define SHOWTASK_PRIORITY       2
-// ShowTask only runs FastLED.show(). Its deepest call chain in the linked image
-// (frame sizes summed along the call graph) is ~1.0 KB, down to the FreeRTOS
-// blocking path; every task carries ~0.5 KB more for an interrupt frame and the
-// coprocessor save area. The size is set by a path that should never run: the
-// IDF logs an error from under rmt_set_gpio() for an invalid pin or channel, and
-// that print (esp_log_write → vprintf → _vfprintf_r, whose own frame is 784 B)
-// brings the chain to ~3.1 KB, ~3.6 KB with the interrupt frame. LED_PIN is a
-// compile-time constant, so it is not expected, but a message must not turn into
-// a stack overflow. Computed, not measured on the lamp: /debug show_stack_free
-// reports the real headroom. LEDTask's 3.2 KB above, measured while it still
-// made this call itself, is a ceiling for the normal path.
+// ShowTask only runs FastLED.show(), for lava, aurora and fireflies frames: the
+// same chain as LEDTask's above under a 32 B frame instead of 288 B. ~1.0 KB
+// normally; with the IDF's error print ~2.5 KB, ~3.6 KB if stdout is unbuffered,
+// ~4.1 KB with the interrupt frame. Computed, not measured on the lamp: /debug
+// show_stack_free reports the real headroom once one of those effects has run.
 #define SHOWTASK_STACK_BYTES    6144
 // WS2812B takes a frame over only after the line has been low this long (280 µs
 // in the current datasheet, 50 µs in the first). With LEDTask rendering during
 // the transmission, the next frame can be ready the moment the last bit is out,
-// so ShowTask keeps this gap itself after such a frame; FastLED's own guard is
-// 50 µs. Frames shown without overlap are not held: they follow the previous
-// show by the tick delay and their render, exactly as before, and holding a fire
-// frame past the next tick would lengthen its period by 1 ms.
+// so the task that shows it keeps this gap after such a frame; FastLED's own
+// guard is 50 µs. A frame that follows a serial one is not held: it follows the
+// previous show by the tick delay and its render, exactly as before, and holding
+// a fire frame past the next tick would lengthen its period by 1 ms.
 #define STRIP_LATCH_US          300
 // Frame timing reported by /debug (frame_stats.h). At ~40 FPS the averages
 // settle within a second or two and a slow frame stays in the peak for 6.5–13 s.
