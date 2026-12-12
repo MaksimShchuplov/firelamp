@@ -3,11 +3,12 @@ Tests for build_page.py pre-build script.
 
 Run with:  pytest test/ -v
 """
+import contextlib
 import os
-import re
 import pathlib
+import re
+
 import pytest
-import tempfile
 
 _HERE = pathlib.Path(__file__).parent
 _BP   = _HERE.parent / "build_page.py"
@@ -22,10 +23,9 @@ _BP   = _HERE.parent / "build_page.py"
 def _load_build_page():
     ns = {"Import": lambda *a: None, "re": re, "os": os}
     src = _BP.read_text(encoding="utf-8")
-    try:
+    # `env` is undefined at the last bare call — expected
+    with contextlib.suppress(NameError):
         exec(compile(src, str(_BP), "exec"), ns)  # noqa: S102
-    except NameError:
-        pass  # `env` is undefined at the last bare call — expected
     return ns
 
 
@@ -60,7 +60,8 @@ class TestLinkAssets:
     def test_init_script_unhides_before_anything_can_throw(self):
         root = (_HERE.parent / "src" / "handlers.cpp").read_text(encoding="utf-8")
         assert "\"<script>document.documentElement.classList.remove('ld');applyBright(" in root
-        assert (_HERE.parent / "ui" / "css" / "base.css").read_text(encoding="utf-8").startswith(".ld body{visibility:hidden}")
+        base_css = (_HERE.parent / "ui" / "css" / "base.css").read_text(encoding="utf-8")
+        assert base_css.startswith(".ld body{visibility:hidden}")
 
     def test_version_follows_content(self):
         v = _bp["asset_version"]
@@ -86,7 +87,7 @@ class TestLinkAssets:
         ui = _HERE.parent / "ui"
         for name in _bp["JS_FILES"][1:]:
             lines = (ui / name).read_text(encoding="utf-8").splitlines()
-            first = next(l.strip() for l in lines if l.strip() and not l.strip().startswith("//"))
+            first = next(ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("//"))
             assert first[0] not in "([`", "%s starts with %r" % (name, first[0])
 
 

@@ -54,6 +54,11 @@ static bool resolveReleaseAssets(String &verUrl, String &fwUrl) {
     return true;
 }
 
+// HTTPClient::setTimeout() takes a uint16_t in arduino-esp32 2.0.x, so a timeout
+// above 65535 ms would wrap silently to a much shorter one.
+static_assert(HTTP_TIMEOUT_MS <= UINT16_MAX, "HTTP_TIMEOUT_MS must fit HTTPClient::setTimeout(uint16_t)");
+static_assert(OTA_DOWNLOAD_TIMEOUT_MS <= UINT16_MAX, "OTA_DOWNLOAD_TIMEOUT_MS must fit HTTPClient::setTimeout(uint16_t)");
+
 // Opens a GET on a release asset. The Accept header makes an API asset URL
 // redirect to the file instead of returning its metadata; the direct fallback
 // URLs ignore it.
@@ -265,6 +270,15 @@ static void handleUpdate() {
     ESP.restart();
 }
 
+// The measurement UPDCHK_STACK_BYTES is sized against: the deepest the task's
+// stack got across its TLS fetches. Not inlined, so that LOG_INFO's line buffer
+// is not part of autoUpdateCheck()'s frame, where it would sit under every
+// fetch and add itself to the depth it reports.
+static void __attribute__((noinline)) logUpdChkStack() {
+    LOG_INFO("UpdChk stack watermark: %u bytes free of %u",
+             (unsigned)uxTaskGetStackHighWaterMark(NULL), UPDCHK_STACK_BYTES);
+}
+
 // One successful fetch per boot sets the badge; a failure (no DNS yet, GitHub
 // unreachable, or the cache lock busy) is retried with quadrupling back-off
 // instead of leaving the badge off until the next reboot.
@@ -282,6 +296,7 @@ static void autoUpdateCheck(void *) {
         if (ok) break;
         wait = min(wait * 4, (uint32_t)OTA_CHECK_RETRY_MAX_MS);
     }
+    logUpdChkStack();
     vTaskDelete(NULL);
 }
 

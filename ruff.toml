@@ -1,0 +1,10 @@
+target-version = "py310"
+line-length = 120
+extend-exclude = [".pio"]
+# Injected by PlatformIO SCons into the pre-build scripts.
+builtins = ["env", "Import"]
+
+[lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "PLE", "PLW", "PLC"]
+# UP031: % formatting is used on purpose in the C-array writers; PLC0415: scripts import lazily by design.
+ignore = ["UP031", "PLC0415"]

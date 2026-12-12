@@ -10,3 +10,4 @@ test/native/test_native
 ui/node_modules/
 ui/dist/
 .pytest_cache/
+test/native/test_native_san

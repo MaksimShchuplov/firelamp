@@ -9,8 +9,9 @@
 // impossible — there is only one ordered list to keep consistent.
 
 static void handleGetPresets() {
-    // buf fits worst case: 8 slots × up to ~100 chars (name up to 60 bytes for 15 emoji
-    // × 4 bytes each) + JSON framing ≈ 1280 bytes. 2048 gives comfortable headroom.
+    // buf fits worst case: 8 slots × up to ~140 chars (name up to 60 bytes for 15 emoji
+    // × 4 bytes each, seven 3-digit params) + JSON framing ≈ 1140 bytes. 2048 gives
+    // comfortable headroom.
     char buf[2048];
     int  len = 0;
 #define GPCAT(c) do { if (len < (int)sizeof(buf) - 1) buf[len++] = (c); } while (0)

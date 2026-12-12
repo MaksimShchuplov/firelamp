@@ -7,7 +7,7 @@
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { boot, val, moveSlider, loadUI, EMPTY_SLOTS, tapEmptySlot } = require('../ui_helpers.js');
+const { boot, val, moveSlider, EMPTY_SLOTS, tapEmptySlot } = require('../ui_helpers.js');
 
 const attr = (ui, id, k) => ui.el(id).getAttribute(k);
 

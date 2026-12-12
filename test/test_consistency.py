@@ -68,7 +68,8 @@ def test_state_js_clamps_match_config():
     fns = {"sb": "applyBright", "sc": "applyContrast", "sco": "applyCooling",
            "ssp": "applySparking", "sbl": "applyBlend"}
     for sid, fn in fns.items():
-        m = re.search(r"function %s\(n\) \{[^}]*?applySlider\((\d+), (\d+), \$\('v\w+'\), \$\('%s'\)," % (fn, sid), _STATE)
+        m = re.search(r"function %s\(n\) \{[^}]*?applySlider\((\d+), (\d+), \$\('v\w+'\), \$\('%s'\),"
+                      % (fn, sid), _STATE)
         assert m, "state.js: %s() does not call applySlider(lo, hi, ..., $('%s'), n)" % (fn, sid)
         prefix = SLIDER_PARAMS[sid]
         assert int(m.group(1)) == _define(prefix + "_MIN"), "%s lo" % fn
@@ -143,7 +144,7 @@ def test_dd_buckets_cover_config_ranges():
         b = langs["en"]
         assert b[0][0] == lo, "SLIDER_DESC %s: first bucket starts at %d, want %d" % (sid, b[0][0], lo)
         assert b[-1][1] == hi, "SLIDER_DESC %s: last bucket ends at %d, want %d" % (sid, b[-1][1], hi)
-        for (a1, b1), (a2, _) in zip(b, b[1:]):
+        for (_a1, b1), (a2, _) in zip(b, b[1:], strict=False):
             assert a2 == b1 + 1, "SLIDER_DESC %s: gap/overlap at %d..%d" % (sid, b1, a2)
 
 
@@ -266,21 +267,64 @@ def _src(name):
 def test_every_registry_param_is_exposed_everywhere():
     # Adding a param to PARAMS[] but forgetting /state, /debug or the MQTT state
     # (fx was missing from /debug) leaves a field that silently disappears.
-    keys = re.findall(r'^\s*\{"(\w+)",\s*&ui', _PARAMS, re.M)
+    keys = [r[0] for r in _registry_rows()]
     assert len(keys) >= 7, "params.cpp: registry rows not found"
     handlers, mqtt = _src("handlers.cpp"), _src("mqtt.cpp")
     for k in keys:
         field = '\\"%s\\":%%d' % k
         assert handlers.count(field) >= 2, "handlers.cpp: %s must appear in /state and /debug" % k
         assert mqtt.count(field) >= 1, "mqtt.cpp: %s missing from the published state" % k
+    # Every registry param is saved and loaded back through its nvsKey; the MQTT
+    # "ON" restore point is the only value written by hand.
     flush = re.search(r"bool flushPrefs\(\)\s*\{(.*?)\n\}", handlers, re.S).group(1)
-    written = re.findall(r'putUChar\("(\w+)"', flush)
-    # One NVS value per registry param, plus the MQTT "ON" restore point.
-    assert len(written) == len(keys) + 1 and "bright_on" in written, \
-        "flushPrefs() writes %r, registry has %d params" % (written, len(keys))
+    assert re.search(r"for \(size_t i = 0; i < PARAM_COUNT; i\+\+\)\s*"
+                     r"ok &= \(prefs\.putUChar\(PARAMS\[i\]\.nvsKey, \*PARAMS\[i\]\.value\) != 0\);", flush)
+    assert re.findall(r'putUChar\("(\w+)"', flush) == ["bright_on"]
     load = re.search(r"void loadSettings\(\)\s*\{(.*?)\n\}", _src("network.cpp"), re.S).group(1)
-    read = set(re.findall(r'getUChar\("(\w+)"', load))
-    assert set(written) <= read, "saved but never loaded back: %r" % sorted(set(written) - read)
+    assert "for (size_t i = 0; i < PARAM_COUNT; i++)" in load
+    assert "prefs.getUChar(p.nvsKey, p.def)" in load
+    assert "constrain(v, (int)p.lo, (int)p.hi)" in load, "loaded values must be clamped to the registry range"
+    assert re.findall(r'getUChar\("(\w+)"', load) == ["bright_on"]
+
+
+# (JSON key, NVS key, atomic, default, lo, hi) exactly as loadSettings() and
+# flushPrefs() spelled them out before they were driven from PARAMS[]. Lamps in
+# the field hold their settings under these NVS keys, so none may change.
+_LEGACY_NVS_ROWS = [
+    ("b",  "bright2",  "uiBright",   "BRIGHT_DEFAULT",   "BRIGHT_MIN",   "BRIGHT_MAX"),
+    ("c",  "contrast", "uiContrast", "CONTRAST_DEFAULT", "CONTRAST_MIN", "CONTRAST_MAX"),
+    ("co", "cooling",  "uiCooling",  "COOLING_DEFAULT",  "COOLING_MIN",  "COOLING_MAX"),
+    ("sp", "sparking", "uiSparking", "SPARKING_DEFAULT", "SPARKING_MIN", "SPARKING_MAX"),
+    ("bl", "blend",    "uiBlend",    "BLEND_DEFAULT",    "BLEND_MIN",    "BLEND_MAX"),
+    ("th", "theme",    "uiTheme",    "THEME_DEFAULT",    "0",            "THEME_COUNT-1"),
+    ("fx", "fx",       "uiFx",       "FX_DEFAULT",       "0",            "FX_COUNT-1"),
+]
+
+
+def _registry_rows():
+    return re.findall(r'^\s*\{"(\w+)",\s*"(\w+)",\s*&(\w+),\s*([\w-]+),\s*([\w-]+),\s*([\w-]+),',
+                      _PARAMS, re.M)
+
+
+def test_registry_nvs_keys_match_the_saved_settings():
+    rows = _registry_rows()
+    assert rows[:len(_LEGACY_NVS_ROWS)] == _LEGACY_NVS_ROWS
+    nvs = [r[1] for r in rows] + ["bright_on"]
+    assert len(set(nvs)) == len(nvs), "two values would share one NVS key: %r" % nvs
+    # NVS keys are at most 15 characters (NVS_KEY_NAME_MAX_SIZE 16 with the NUL).
+    assert all(len(k) <= 15 for k in nvs), nvs
+
+
+def test_boot_runs_every_registry_side_effect_after_the_load():
+    # loadSettings() stores the saved values without firing onChange, so the
+    # derived state (palette, cooling table) is built by hand after the loop. A
+    # param added with a new onChange would otherwise boot with that state stale.
+    load = re.search(r"void loadSettings\(\)\s*\{(.*?)\n\}", _src("network.cpp"), re.S).group(1)
+    calls = re.findall(r"^    (\w+)\(\);$", load[load.index("constrain(v, (int)p.lo, (int)p.hi)"):], re.M)
+    assert calls[:3] == ["applyBrightness", "buildHeatPalette", "recalcCooling"], calls
+    on_change = re.findall(r'^\s*\{"\w+",.*,\s*(\w+),\s*(?:true|false)\},', _PARAMS, re.M)
+    assert len(on_change) == len(_registry_rows())
+    assert set(on_change) - {"nullptr"} <= set(calls), "onChange never run at boot: %r" % on_change
 
 
 def test_mqtt_on_restore_point_is_shared_and_persisted():
@@ -425,6 +469,68 @@ def test_update_check_and_info_report_build_numbers():
     assert '\\"latest_build_n\\":" + String(buildN)' in chk
     info = _fn_body(_src("handlers.cpp"), "static void handleInfo()")
     assert '\\"build_n\\":%lu' in info and "(unsigned long)BUILD_N" in info
+
+
+# ===========================================================================
+# /debug: the frame timing and stack headroom measured on the real lamp. The
+# numbers are only as good as the fields that carry them.
+# ===========================================================================
+
+def _debug_handler():
+    return re.sub(r"//[^\n]*", "", _fn_body(_src("handlers.cpp"), "static void handleDebug()"))
+
+
+def test_debug_sends_every_field_the_api_table_names():
+    arch = (_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    row = re.search(r"^\| `GET /debug` \|.*$", arch, re.M).group(0)
+    fields = re.findall(r"`([a-z_]+)`", row)
+    assert {"led_stack_free", "loop_stack_free", "render_us", "show_us", "frame_us",
+            "fps", "render_us_fx", "render_peak_us"} <= set(fields)
+    body = _debug_handler()
+    for field in fields:
+        assert '\\"%s\\":' % field in body, "/debug does not send %s" % field
+    # NULL = the calling task: /debug is served from loopTask, the stack in question.
+    assert "uxTaskGetStackHighWaterMark(NULL)" in body
+    assert "fx < FX_COUNT" in body, "render_us_fx must carry one value per effect"
+    assert "~%d frames" % (1 << _define("FRAME_EMA_SHIFT")) in row
+    window = _define("FRAME_PEAK_WINDOW")
+    assert "last %d–%d frames" % (window, 2 * window) in row
+
+
+def test_frame_stats_treat_every_overlay_of_fire_effect_as_no_effect():
+    # LEDTask attributes a frame's render time from outside fireEffect(). A new
+    # overlay mode it does not know would be averaged into the selected effect.
+    overlays = set(re.findall(r"if \((is[A-Z]\w*)\.load\(", _fire_effect_body()))
+    assert overlays == {"isBlanking", "isBooting", "isUpdating"}
+    slot = _fn_body(_src("main.cpp"), "static uint8_t renderedFxSlot()")
+    assert set(re.findall(r"\b(is[A-Z]\w*)\.load\(", slot)) == overlays
+
+
+def test_debug_json_fits_its_buffer_with_every_number_at_its_type_maximum():
+    # snprintf truncates silently and the result is no longer JSON.
+    body = _debug_handler()
+    size = int(re.search(r"char j\[(\d+)\];", body).group(1))
+    start = body.index("snprintf(j, sizeof(j),")
+    call = body[start:body.index(");", start)]
+    fmt = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', call)).replace('\\"', '"')
+    assert call.count("FIRMWARE_VERSION") == 1
+    u32, i32, sha, ip, ssid_bytes = 10, 11, 40, 15, 32
+    widest = {
+        '"ssid":"%s"': 2 * ssid_bytes,                 # every byte escaped
+        '"ip":"%s"': ip,
+        '[%s]': (u32 + 1) * _define("FX_COUNT") - 1,
+    }
+    length = sha
+    for spec, width in widest.items():
+        assert fmt.count(spec) == 1, spec
+        fmt = fmt.replace(spec, spec.replace("%s", ""))
+        length += width
+    assert "%s" not in fmt
+    for spec, width in (("%lu", u32), ("%u", u32), ("%d", i32)):
+        length += fmt.count(spec) * width
+        fmt = fmt.replace(spec, "")
+    assert "%" not in fmt
+    assert length + len(fmt) + 1 <= size, "worst case %d B for char j[%d]" % (length + len(fmt) + 1, size)
 
 
 # ===========================================================================

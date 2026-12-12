@@ -78,6 +78,16 @@ extern std::atomic<bool>     isUpdating;     // true while OTA firmware is strea
 extern std::atomic<bool>     isBlanking;     // render path: push a black frame before a self-restart
 extern std::atomic<uint8_t>  otaProgress;    // 0-100 during OTA download
 
+// ---- Frame timing (written Core 0 by LEDTask, read Core 1 by /debug) --------
+// Microseconds; see frame_stats.h. Relaxed order throughout: each is a separate
+// statistic for display, nothing is published through them, and no decision
+// depends on two of them belonging to the same frame.
+extern std::atomic<uint32_t> frameRenderUs;          // updateWind() + fireEffect(), moving average
+extern std::atomic<uint32_t> frameShowUs;            // FastLED.show(), moving average
+extern std::atomic<uint32_t> framePeriodUs;          // start of one frame to the start of the next, moving average
+extern std::atomic<uint32_t> frameRenderPeakUs;      // slowest render in the last FRAME_PEAK_WINDOW..2x frames
+extern std::atomic<uint32_t> fxRenderUs[FX_COUNT];   // render average per effect; 0 until that effect has drawn a frame
+
 // ---- Task handles ----------------------------------------------------------
 extern TaskHandle_t ledTaskHandle;   // set in setup(); used for stack watermark queries
 // Consecutive crashes that led to THIS boot. Written once by safeBootCheck() on

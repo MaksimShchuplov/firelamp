@@ -5,8 +5,11 @@ bundles gzipped byte-for-byte from the sources (no minifier), the manifest
 and the icon.
 Edit files in ui/; never edit src/page.h directly.
 """
-import gzip, hashlib, os, re
-Import("env")  # noqa: F821 — injected by PlatformIO SCons
+import gzip
+import hashlib
+import os
+import re
+Import("env")
 
 CSS_FILES = [
     "css/base.css",
@@ -63,7 +66,8 @@ def link_assets(html, css_ver, js_ver):
 
 def c_bytes(name, data):
     rows = (", ".join("0x%02x" % b for b in data[i:i + 16]) for i in range(0, len(data), 16))
-    return "static const uint8_t {}[] PROGMEM = {{\n{}\n}};\n".format(name, ",\n".join(rows))
+    body = ",\n".join(rows)
+    return f"static const uint8_t {name}[] PROGMEM = {{\n{body}\n}};\n"
 
 def build_page(source, target, env):
     root   = env["PROJECT_DIR"]
@@ -86,8 +90,8 @@ def build_page(source, target, env):
     for _name, _blob in (("HTML", html), ("manifest.json", manifest_json)):
         if ")FLPG" in _blob:
             raise ValueError(
-                "build_page.py: {} contains the raw-string sentinel ')FLPG' — "
-                "rename the FLPG delimiter in build_page.py".format(_name)
+                f"build_page.py: {_name} contains the raw-string sentinel ')FLPG' — "
+                "rename the FLPG delimiter in build_page.py"
             )
 
     css_gz, js_gz = gzip_bytes(css), gzip_bytes(js)

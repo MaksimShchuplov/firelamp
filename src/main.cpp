@@ -5,6 +5,7 @@
 #include <Preferences.h>
 #include <esp_task_wdt.h>
 #include "globals.h"
+#include "frame_stats.h"
 
 // =============================================================================
 //  GLOBAL DEFINITIONS  (extern declarations live in globals.h)
@@ -37,6 +38,12 @@ std::atomic<uint8_t>  appliedRaw  {BRIGHT_RAW_BOOT};
 std::atomic<uint32_t> currentPowerMw{0};
 std::atomic<bool>     updatePending{false};
 
+std::atomic<uint32_t> frameRenderUs{0};
+std::atomic<uint32_t> frameShowUs{0};
+std::atomic<uint32_t> framePeriodUs{0};
+std::atomic<uint32_t> frameRenderPeakUs{0};
+std::atomic<uint32_t> fxRenderUs[FX_COUNT];
+
 TaskHandle_t ledTaskHandle = NULL;
 uint32_t     bootCrashCount = 0;
 
@@ -64,6 +71,24 @@ std::atomic<uint8_t> otaProgress{0};
 // =============================================================================
 //  SETUP / LOOP
 // =============================================================================
+
+// Core 0. The same mode flags fireEffect() branches on, read again from outside
+// so the render path itself stays untouched.
+static uint8_t renderedFxSlot() {
+    const bool overlay = isBlanking.load(std::memory_order_relaxed)
+                      || isBooting.load(std::memory_order_relaxed)
+                      || isUpdating.load(std::memory_order_relaxed);
+    return frameFxSlot(overlay, uiFx.load(std::memory_order_relaxed));
+}
+
+static void publishFrameStats(const FrameStats &stats, uint8_t fxSlot) {
+    frameRenderUs.store(stats.renderUs(), std::memory_order_relaxed);
+    frameShowUs.store(stats.showUs(), std::memory_order_relaxed);
+    framePeriodUs.store(stats.frameUs(), std::memory_order_relaxed);
+    frameRenderPeakUs.store(stats.renderPeakUs(), std::memory_order_relaxed);
+    if (fxSlot < FX_COUNT)
+        fxRenderUs[fxSlot].store(stats.renderUsFx(fxSlot), std::memory_order_relaxed);
+}
 
 void setup() {
     // safeBootCheck() first. On power-on / SW / brownout boots it is a single
@@ -100,10 +125,22 @@ void setup() {
             // Register with task watchdog so the WDT catches a hung LED loop.
             if (esp_task_wdt_add(NULL) != ESP_OK)
                 LOG_WARN("TWDT add failed — LED task not watchdog-monitored");
+            FrameStats stats;
             for (;;) {
+                const uint8_t  slotBefore = renderedFxSlot();
+                const uint32_t start = micros();
                 updateWind();
                 fireEffect();
+                const uint32_t rendered = micros();
                 FastLED.show();
+                const uint32_t shown = micros();
+                // Core 1 can change the mode between the read above and the one
+                // inside fireEffect(). Such a frame counts toward no effect: one
+                // wrong sample would sit in the average of an effect that is no
+                // longer drawing, with nothing to wash it out.
+                const uint8_t fxSlot = (renderedFxSlot() == slotBefore) ? slotBefore : FRAME_FX_NONE;
+                stats.add(fxSlot, start, rendered, shown);
+                publishFrameStats(stats, fxSlot);
                 esp_task_wdt_reset();
                 vTaskDelay(pdMS_TO_TICKS(1));
             }

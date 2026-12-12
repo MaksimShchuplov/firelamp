@@ -11,8 +11,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const {
-  EMPTY_SLOTS, FILLED, boot, val, offline, moveSlider, stallPoll,
-  sheetButton, checkAndInstall, rebootProbe, startedOTA,
+  FILLED, boot, val, offline, moveSlider, stallPoll,
+  checkAndInstall, rebootProbe, startedOTA,
 } = require('../ui_helpers.js');
 
 // ===========================================================================
@@ -153,7 +153,7 @@ describe('sliders (sliders.js)', () => {
   test('every slider sends to its own endpoint with the CSRF header', async () => {
     const ui = await boot();
     const map = { sb: '/setb', sc: '/setc', sco: '/setco', ssp: '/setsp', sbl: '/setbl' };
-    for (const [id, ep] of Object.entries(map)) await moveSlider(ui, id, 40);
+    for (const id of Object.keys(map)) await moveSlider(ui, id, 40);
     await ui.advance(200);
     for (const ep of Object.values(map)) {
       const c = ui.last(ep);

@@ -9,12 +9,13 @@ These rules exist so AI-assisted edits stay scoped: touch one file, load one fil
 | New HTTP endpoint | The module that owns it (handlers/presets/ota/mqtt/flash/pwa) |
 | New constant / limit | `config.h` only |
 | Slider param range | `config.h` only (`*_MIN`/`*_MAX`) — single source for HTTP, MQTT, NVS clamp |
-| Param registry (key/range/default/side-effect) | `params.cpp` (+ `params.h` for `ParamDesc` / `applyJsonParams`) |
+| Param registry (key/NVS key/range/default/side-effect) | `params.cpp` (+ `params.h` for `ParamDesc` / `applyJsonParams`) |
 | New shared variable | `globals.h` only |
 | Fire physics / palette | `fire.cpp` only |
-| Lava-lamp effect | `lava.cpp` (+ `lava_math.h` for the math and its tests) |
-| Aurora effect | `aurora.cpp` (+ `aurora_math.h`) |
-| Fireflies effect | `fireflies.cpp` (+ `firefly_math.h`) |
+| Lava-lamp effect | `lava_math.h` (math + `lavaRender()`, what the tests run); `lava.cpp` is only state, clock and blend |
+| Aurora effect | `aurora_math.h` (math + `auroraRender()`); `aurora.cpp` likewise |
+| Fireflies effect | `firefly_math.h` (math + `flyRender()`); `fireflies.cpp` likewise |
+| Helper shared by those effects (mix, phase wrap, frame dt, frame buffer) | `effect_math.h` |
 | Number of effects | `config.h` `FX_COUNT` — mirrored in index.html and `EFFECT_COUNT` in globals.js (checked by test_consistency.py) |
 | Web UI layout / HTML | `ui/index.html` only |
 | Web UI styles / CSS  | `ui/css/<name>.css` only |
@@ -40,7 +41,7 @@ mqtt.cpp      →  registerMqttHandlers()    — setmqtt, getmqtt; plus initMqtt
 flash.cpp     →  registerFlashHandlers()   — /flash (GET form + POST upload)
 pwa.cpp       →  registerPwaHandlers()     — manifest.json, icon.png
 network.cpp   →  startNetwork() / serviceNetwork() — no handlers, just wiring
-params.cpp    →  PARAMS[] registry         — one row per UI param: key, atomic, default, range, side-effect; drives presets + MQTT JSON apply
+params.cpp    →  PARAMS[] registry         — one row per UI param: key, NVS key, atomic, default, range, side-effect; drives presets, MQTT JSON apply and NVS save/load
 ```
 
 To add a new endpoint: add handler + `server.on()` inside the relevant `registerXxx()`.
@@ -105,18 +106,16 @@ Checklist (in order):
 1. `config.h` — add `FOO_DEFAULT`, range limits as `#define`
 2. `globals.h` — add `extern std::atomic<uint8_t> uiFoo;`
 3. `main.cpp` — add definition `std::atomic<uint8_t> uiFoo{FOO_DEFAULT};`
-4. `params.cpp` — add `PARAMS[]` row `{"fo", &uiFoo, FOO_DEFAULT, FOO_MIN, FOO_MAX, sideEffectOrNullptr, true}` — this alone makes presets and MQTT `firelamp/set` pick it up
+4. `params.cpp` — add `PARAMS[]` row `{"fo", "foo", &uiFoo, FOO_DEFAULT, FOO_MIN, FOO_MAX, sideEffectOrNullptr, true}` — this alone makes presets, MQTT `firelamp/set` and NVS (`flushPrefs()` saves it under `"foo"`, `loadSettings()` loads and clamps it) pick it up. The NVS key is at most 15 characters and never renamed once shipped. A side-effect that must also run at boot is called at the end of `network.cpp:loadSettings()`, as `buildHeatPalette()` and `recalcCooling()` are
 5. `handlers.cpp` — add `handleSetFoo()` + wire in `registerBasicHandlers()`
-6. `handlers.cpp:flushPrefs()` — add `prefs.putUChar("foo", uiFoo)`
-7. `network.cpp:loadSettings()` — load + clamp from NVS
-8. `handlers.cpp:formatState()` — add field to JSON response
-9. `fire.cpp` — use `uiFoo` in simulation
-10. `ui/js/state.js` — add `applyFoo(n)` (one `applySlider(min, max, ...)` call) and a line in `applyState()`
-11. `ui/js/lang.js` — add the label to `TEXT` (EN + RU) and the description buckets to `SLIDER_DESC`
-12. `ui/js/sliders.js` — add one `bindSlider('sfo', applyFoo, '/setfoo', min, max);` call
-13. `ui/js/ui.js` — add the slider id to `describeAllSliders()`
-14. `ui/index.html` — add slider, label, description `<div>`
-15. `ui/css/sliders.css` — add styles if needed
+6. `handlers.cpp:formatState()` — add field to JSON response
+7. `fire.cpp` — use `uiFoo` in simulation
+8. `ui/js/state.js` — add `applyFoo(n)` (one `applySlider(min, max, ...)` call) and a line in `applyState()`
+9. `ui/js/lang.js` — add the label to `TEXT` (EN + RU) and the description buckets to `SLIDER_DESC`
+10. `ui/js/sliders.js` — add one `bindSlider('sfo', applyFoo, '/setfoo', min, max);` call
+11. `ui/js/ui.js` — add the slider id to `describeAllSliders()`
+12. `ui/index.html` — add slider, label, description `<div>`
+13. `ui/css/sliders.css` — add styles if needed
 
 Each step is one file. Read only that file.
 
@@ -139,6 +138,8 @@ Each step is one file. Read only that file.
 
 ```bash
 make test                            # all suites: C++ (Unity), UI JS (node:test), Python (pytest)
+make lint                            # eslint (ui/js as one classic-script scope, ES2020; tests as node) + ruff
+make sanitize                        # the C++ tests again under ASan/UBSan (also in CI)
 make mutants                         # re-introduce every fixed UI bug + hunted regressions; each must fail the suite (~2.5 min, also in CI)
 node --check ui/js/<changed>.js      # syntax check any edited JS (it ships as one gzipped bundle)
 ```

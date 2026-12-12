@@ -5,7 +5,7 @@
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { boot, val } = require('../ui_helpers.js');
+const { boot } = require('../ui_helpers.js');
 
 function realInnerHTML(el) {
   let html = el.innerHTML;

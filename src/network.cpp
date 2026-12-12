@@ -4,37 +4,17 @@
 #include "globals.h"
 #include "net_helpers.h"
 #include "mqtt.h"
+#include "params.h"
 
 void loadSettings() {
-    // The Gemini integration was removed; erase the API key it left in NVS so
-    // the secret does not linger in flash. A read-only begin() fails (with a
-    // harmless log line) when the namespace no longer exists.
-    {
-        Preferences g;
-        if (g.begin("gemini", true)) {
-            g.end();
-            if (g.begin("gemini", false)) { g.clear(); g.end(); }
-        }
-    }
     prefs.begin("lamp", false);
-    // "bright2": key renamed from "bright" after gamma curve change to force
-    // NVS re-read on existing devices; keep as-is to preserve field settings.
-    uiBright   = prefs.getUChar("bright2",  BRIGHT_DEFAULT);
-    uiContrast = prefs.getUChar("contrast", CONTRAST_DEFAULT);
-    uiCooling  = prefs.getUChar("cooling",  COOLING_DEFAULT);
-    uiSparking = prefs.getUChar("sparking", SPARKING_DEFAULT);
-    uiBlend    = prefs.getUChar("blend",    BLEND_DEFAULT);
-    uiTheme    = prefs.getUChar("theme",    THEME_DEFAULT);
-    uiFx       = prefs.getUChar("fx",       FX_DEFAULT);
-    // Sanity-clamp in case NVS held out-of-range bytes from a corrupt write
-    // or a downgrade from a future firmware with wider parameter ranges.
-    uiBright   = (uint8_t)constrain((int)uiBright,   BRIGHT_MIN,   BRIGHT_MAX);
-    uiContrast = (uint8_t)constrain((int)uiContrast, CONTRAST_MIN, CONTRAST_MAX);
-    uiCooling  = (uint8_t)constrain((int)uiCooling,  COOLING_MIN,  COOLING_MAX);
-    uiSparking = (uint8_t)constrain((int)uiSparking, SPARKING_MIN, SPARKING_MAX);
-    uiBlend    = (uint8_t)constrain((int)uiBlend,    BLEND_MIN,    BLEND_MAX);
-    uiTheme    = (uint8_t)constrain((int)uiTheme,    0,            THEME_COUNT - 1);
-    uiFx       = (uint8_t)constrain((int)uiFx,       0,            FX_COUNT - 1);
+    for (size_t i = 0; i < PARAM_COUNT; i++) {
+        const ParamDesc &p = PARAMS[i];
+        // Sanity-clamp in case NVS held out-of-range bytes from a corrupt write
+        // or a downgrade from a future firmware with wider parameter ranges.
+        const int v = prefs.getUChar(p.nvsKey, p.def);
+        *p.value = (uint8_t)constrain(v, (int)p.lo, (int)p.hi);
+    }
     // A saved brightness of 0 (switched off) must not become the ON restore
     // point; before the first flush the key is absent and ON gives the default.
     lastOnBright = uiBright > 0 ? (uint8_t)uiBright

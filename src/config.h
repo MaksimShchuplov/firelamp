@@ -56,6 +56,10 @@
 
 // ---- Task / system ---------------------------------------------------------
 #define LEDTASK_STACK_BYTES     8192    // measured watermark ~3.2 KB; 8 KB gives 2× headroom
+// Frame timing reported by /debug (frame_stats.h). At ~39 FPS the averages
+// settle within a second or two and a slow frame stays in the peak for 6.5–13 s.
+#define FRAME_EMA_SHIFT         4       // each frame weighs 1/16 in the moving averages
+#define FRAME_PEAK_WINDOW       256     // frames per peak bucket; the reported peak spans the last one to two buckets
 #define POWER_CALC_INTERVAL_MS  3000
 
 // ---- Themes / presets ------------------------------------------------------
@@ -123,6 +127,7 @@
 #define FLY_HALO                1.7f    // rows: glow radius (half brightness)
 #define FLY_REACH               4       // rows/cols scanned around each fly; the halo is negligible beyond
 #define FLY_BLEND               96      // nblend per frame: flashes are quick, keep them crisp
+#define FLY_DT_MAX              0.1f    // s; caps a frame step after a pause
 
 // ---- Aurora (aurora.cpp, aurora_math.h) ---------------------------------------
 // Curtains of light hang above a waving lower hem and fade upward into rays.

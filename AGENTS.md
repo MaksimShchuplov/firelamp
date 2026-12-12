@@ -23,6 +23,7 @@ pio device monitor --baud 115200        # serial output
 | Lava-lamp effect | `src/lava.cpp`, `src/lava_math.h` |
 | Aurora effect | `src/aurora.cpp`, `src/aurora_math.h` |
 | Fireflies effect | `src/fireflies.cpp`, `src/firefly_math.h` |
+| Helper shared by those three effects | `src/effect_math.h` |
 | Web UI (HTML/CSS/JS) | `ui/index.html`, `ui/css/*.css`, `ui/js/*.js` — edit sources, not generated `src/page.h` |
 | WiFi startup / mDNS | `src/network.cpp` |
 | OTA / version check | `src/ota.cpp` |

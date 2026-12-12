@@ -1,10 +1,9 @@
 #pragma once
-// Pure firefly math, shared by fireflies.cpp and the native tests.
+// Pure firefly math and renderer, shared by fireflies.cpp and the native tests.
 #include <cmath>
 #include <cstdint>
 #include "config.h"
-#include "fire_math.h"
-#include "lava_math.h"   // lavaDx, lavaMix
+#include "effect_math.h"
 
 // x in columns [0, COLUMNS), y in rows from the base, heading in radians,
 // phase in seconds within the current flash cycle.
@@ -59,11 +58,48 @@ inline float flyHalo(float d) {
 
 // Night background: dim sky fading into a faintly lit meadow at the base.
 inline Rgb8 flyNight(const FlyPal &p, float yNorm) {
-    return lavaMix(p.nightBase, p.nightTop, yNorm < 0.35f ? yNorm / 0.35f : 1.0f);
+    return mixRgb(p.nightBase, p.nightTop, yNorm < 0.35f ? yNorm / 0.35f : 1.0f);
 }
 
 // Light from one fly at intensity g (0..1): tinted glow, whitening at the core.
 inline Rgb8 flyLight(const FlyPal &p, float g) {
-    const Rgb8 c = lavaMix(p.glow, p.core, g * g);
+    const Rgb8 c = mixRgb(p.glow, p.core, g * g);
     return {(uint8_t)(c.r * g), (uint8_t)(c.g * g), (uint8_t)(c.b * g)};
+}
+
+// rand16 supplies uniform 16-bit numbers: random16 on the lamp, a fixed sequence in tests.
+inline void flyInit(Firefly *f, int n, uint16_t (*rand16)()) {
+    for (int i = 0; i < n; i++) {
+        f[i] = {randRange(0.0f, (float)COLUMNS, rand16()), randRange(FLY_Y_MIN, FLY_Y_MAX, rand16()),
+                randRange(0.0f, 2.0f * (float)M_PI, rand16()), randRange(FLY_SPEED_MIN, FLY_SPEED_MAX, rand16()), 0.0f,
+                randRange(FLY_PERIOD_MIN, FLY_PERIOD_MAX, rand16()), randRange(FLY_FLASH_MIN, FLY_FLASH_MAX, rand16())};
+        f[i].flash = flyFlashFor(f[i].period, f[i].flash);
+        f[i].phase = randRange(0.0f, f[i].period, rand16());
+    }
+}
+
+// One frame for the swarm as it stands: every pixel's colour into out[NUM_LEDS], in leds[] order.
+inline void flyRender(const Firefly *f, int n, uint8_t theme, Rgb8 *out) {
+    const FlyPal pal = flyPalette(theme);
+    for (int y = 0; y < ROWS; y++) {
+        const Rgb8 night = flyNight(pal, (float)y / (float)(ROWS - 1));
+        Rgb8      *row   = out + pixelIndex(0, y);
+        for (int x = 0; x < COLUMNS; x++) row[x] = night;
+    }
+    for (int i = 0; i < n; i++) {
+        const float g  = flyGlow(f[i].phase, f[i].flash);
+        const int   cx = (int)lroundf(f[i].x), cy = (int)lroundf(f[i].y);
+        const int   x0 = ((cx - FLY_REACH) % COLUMNS + COLUMNS) % COLUMNS;   // the window's first column, wrapped
+        for (int y = cy - FLY_REACH; y <= cy + FLY_REACH; y++) {
+            if (y < 0 || y >= ROWS) continue;
+            Rgb8       *row = out + pixelIndex(0, y);
+            const float ddy = (float)y - f[i].y;
+            for (int k = 0, x = x0; k <= 2 * FLY_REACH; k++, x = x + 1 < COLUMNS ? x + 1 : 0) {
+                const float dx = tubeDx((float)x, f[i].x);
+                // flyHalo() squares the distance again, yet the sqrtf stays: without it the
+                // rounding differs and some pixels come out one step brighter or darker.
+                addSat(row[x], flyLight(pal, g * flyHalo(sqrtf(dx * dx + ddy * ddy))));
+            }
+        }
+    }
 }

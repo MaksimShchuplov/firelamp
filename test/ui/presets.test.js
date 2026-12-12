@@ -6,7 +6,7 @@
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { loadUI, EMPTY_SLOTS, FILLED, boot, moveSlider, sheetButton, tapEmptySlot } = require('../ui_helpers.js');
+const { loadUI, EMPTY_SLOTS, FILLED, boot, sheetButton, tapEmptySlot } = require('../ui_helpers.js');
 
 const CSRF = 'firelamp';
 const isShown = (ui, id) => ui.el(id).classList.contains('show');

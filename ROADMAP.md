@@ -74,7 +74,7 @@ filaments disappear.
 Fix would be a dark band defined as an explicit fraction of the heat range,
 with its own parameter, added on top of the existing seams — default 0 keeps
 the palette bit-identical. Cost is the full new-parameter checklist in
-`CODING.md`: eight firmware files plus six UI files, an NVS key, and a preset
+`CODING.md`: six firmware files plus six UI files, an NVS key, and a preset
 field. Not worth it until the coupling actually bites.
 
 ### Per-cell cooling ceiling

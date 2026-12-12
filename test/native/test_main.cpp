@@ -1,3 +1,8 @@
+// Firmware identity must be defined before any include: config.h and ota_utils.h
+// guard their defaults with #ifndef, so these values win throughout the tests.
+#define FIRMWARE_VERSION "testver"
+#define BUILD_N 42
+
 #include <unity.h>
 #include <cmath>
 
@@ -6,15 +11,13 @@
 #include "../../src/text_utils.h"
 #include "../../src/config.h"
 #include "../../src/mqtt_state.h"
+#include "../../src/frame_stats.h"
 #include "../../src/fire_math.h"
+#include "../../src/effect_math.h"
 #include "../../src/lava_math.h"
 #include "../../src/aurora_math.h"
 #include "../../src/firefly_math.h"
 
-// Define firmware identity before including ota_utils.h so the #ifndef guards
-// in that header are skipped and these values are used throughout the tests.
-#define FIRMWARE_VERSION "testver"
-#define BUILD_N 42
 #include "../../src/ota_utils.h"
 
 void setUp()    {}
@@ -527,17 +530,217 @@ void test_mqtt_b_clamps_low_and_truncates() {
 }
 
 // =============================================================================
-//  Lava lamp (lava_math.h)
+//  Frame timing for /debug (frame_stats.h)
+// =============================================================================
+
+// One LEDTask iteration per frame: render, show, then the rest of the loop.
+static uint32_t runFrames(FrameStats &s, uint32_t t, int n, uint8_t fxSlot,
+                          uint32_t renderUs, uint32_t showUs, uint32_t idleUs) {
+    for (int i = 0; i < n; i++) {
+        s.add(fxSlot, t, t + renderUs, t + renderUs + showUs);
+        t += renderUs + showUs + idleUs;
+    }
+    return t;
+}
+
+void test_us_ema_first_sample_is_the_average() {
+    TEST_ASSERT_EQUAL_UINT32(0, usEmaValue(0));
+    TEST_ASSERT_EQUAL_UINT32(1234, usEmaValue(usEmaAdd(0, 1234)));
+}
+
+void test_us_ema_weighs_one_frame_at_one_sixteenth() {
+    const uint32_t steady = usEmaAdd(0, 1600);
+    TEST_ASSERT_EQUAL_UINT32(1600 + (3200 - 1600) / (1 << FRAME_EMA_SHIFT), usEmaValue(usEmaAdd(steady, 3200)));
+    TEST_ASSERT_EQUAL_UINT32(1600 - 1600 / (1 << FRAME_EMA_SHIFT), usEmaValue(usEmaAdd(steady, 0)));
+}
+
+// The plain `ema += (x - ema) / 16` stops at 985 on the way up to 1000 and at
+// 1015 on the way down. A render time read off /debug has to be the real one.
+void test_us_ema_settles_exactly_on_a_steady_input_from_both_sides() {
+    for (uint32_t from : {1u, 100u, 5000u, 1000000u}) {
+        uint32_t acc = usEmaAdd(0, from);
+        for (int i = 0; i < 400; i++) acc = usEmaAdd(acc, 1000);
+        TEST_ASSERT_EQUAL_UINT32(1000, usEmaValue(acc));
+    }
+}
+
+void test_us_ema_stays_between_its_samples() {
+    uint32_t acc = usEmaAdd(0, 900);
+    for (int i = 0; i < 1000; i++) {
+        acc = usEmaAdd(acc, (i & 1) ? 1100 : 900);
+        TEST_ASSERT_TRUE(usEmaValue(acc) >= 900 && usEmaValue(acc) <= 1100);
+    }
+    TEST_ASSERT_UINT32_WITHIN(10, 1000, usEmaValue(acc));
+}
+
+void test_us_ema_clamps_instead_of_overflowing() {
+    uint32_t acc = 0;
+    for (int i = 0; i < 100; i++) {
+        acc = usEmaAdd(acc, UINT32_MAX);
+        TEST_ASSERT_EQUAL_UINT32(US_EMA_MAX, usEmaValue(acc));
+    }
+    for (int i = 0; i < 1000; i++) acc = usEmaAdd(acc, 2500);
+    TEST_ASSERT_EQUAL_UINT32(2500, usEmaValue(acc));
+}
+
+void test_fps_is_derived_from_the_frame_period_in_tenths() {
+    TEST_ASSERT_EQUAL_UINT32(0, fpsTenths(0));
+    TEST_ASSERT_EQUAL_UINT32(10, fpsTenths(1000000));
+    TEST_ASSERT_EQUAL_UINT32(400, fpsTenths(25000));
+    TEST_ASSERT_EQUAL_UINT32(391, fpsTenths(25600));   // 39.06 rounds to 39.1
+    TEST_ASSERT_EQUAL_UINT32(10 * US_PER_SECOND, fpsTenths(1));
+}
+
+void test_overlay_frames_count_toward_no_effect() {
+    for (uint8_t fx = 0; fx < FX_COUNT; fx++) {
+        TEST_ASSERT_EQUAL_UINT8(fx, frameFxSlot(false, fx));
+        TEST_ASSERT_EQUAL_UINT8(FRAME_FX_NONE, frameFxSlot(true, fx));
+    }
+    TEST_ASSERT_EQUAL_UINT8(FRAME_FX_NONE, frameFxSlot(false, FX_COUNT));
+    TEST_ASSERT_EQUAL_UINT8(FRAME_FX_NONE, frameFxSlot(false, 255));
+    TEST_ASSERT_TRUE(FRAME_FX_NONE >= FX_COUNT);
+}
+
+void test_frame_stats_split_render_show_and_period() {
+    FrameStats s;
+    TEST_ASSERT_EQUAL_UINT32(0, s.renderUs());
+    TEST_ASSERT_EQUAL_UINT32(0, s.frameUs());
+
+    uint32_t t = runFrames(s, 5000, 1, FX_FIRE, 1500, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(1500, s.renderUs());
+    TEST_ASSERT_EQUAL_UINT32(24000, s.showUs());
+    TEST_ASSERT_EQUAL_UINT32(0, s.frameUs());   // one frame has no period yet
+
+    runFrames(s, t, 50, FX_FIRE, 1500, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(1500, s.renderUs());
+    TEST_ASSERT_EQUAL_UINT32(24000, s.showUs());
+    TEST_ASSERT_EQUAL_UINT32(1500 + 24000 + 1100, s.frameUs());
+    TEST_ASSERT_EQUAL_UINT32(376, fpsTenths(s.frameUs()));
+}
+
+// micros() wraps every 71.6 minutes and the lamp runs for weeks.
+void test_frame_stats_are_unaffected_by_the_micros_wrap() {
+    FrameStats s;
+    const uint32_t t0 = UINT32_MAX - 10 * 26600 - 700;   // the wrap lands inside a render
+    const uint32_t t  = runFrames(s, t0, 40, FX_LAVA, 1500, 24000, 1100);
+    TEST_ASSERT_TRUE(t < t0);
+    TEST_ASSERT_EQUAL_UINT32(1500, s.renderUs());
+    TEST_ASSERT_EQUAL_UINT32(24000, s.showUs());
+    TEST_ASSERT_EQUAL_UINT32(26600, s.frameUs());
+    TEST_ASSERT_EQUAL_UINT32(1500, s.renderUsFx(FX_LAVA));
+    TEST_ASSERT_EQUAL_UINT32(1500, s.renderPeakUs());
+}
+
+void test_frame_stats_keep_one_render_average_per_effect() {
+    FrameStats s;
+    uint32_t t = runFrames(s, 0, 100, FX_FIRE, 1000, 24000, 1100);
+    t = runFrames(s, t, 100, FX_FIREFLIES, 6000, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(1000, s.renderUsFx(FX_FIRE));        // not dragged up by the fireflies
+    TEST_ASSERT_EQUAL_UINT32(6000, s.renderUsFx(FX_FIREFLIES));   // and seeded, not approached from 1000
+    TEST_ASSERT_EQUAL_UINT32(0, s.renderUsFx(FX_LAVA));
+    TEST_ASSERT_EQUAL_UINT32(0, s.renderUsFx(FX_AURORA));
+
+    // The OTA bar: counted in the overall average, in no effect's.
+    runFrames(s, t, 400, FRAME_FX_NONE, 40, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(40, s.renderUs());
+    TEST_ASSERT_EQUAL_UINT32(1000, s.renderUsFx(FX_FIRE));
+    TEST_ASSERT_EQUAL_UINT32(6000, s.renderUsFx(FX_FIREFLIES));
+}
+
+void test_frame_stats_peak_shows_at_once_and_expires_within_two_windows() {
+    FrameStats s;
+    uint32_t t = runFrames(s, 0, FRAME_PEAK_WINDOW + 37, FX_FIRE, 1000, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(1000, s.renderPeakUs());
+
+    t = runFrames(s, t, 1, FX_FIRE, 9000, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(9000, s.renderPeakUs());
+    TEST_ASSERT_TRUE(s.renderUs() < 1600);   // the average barely moves; that is what the peak is for
+
+    t = runFrames(s, t, FRAME_PEAK_WINDOW, FX_FIRE, 1000, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(9000, s.renderPeakUs());   // held for at least one full window
+
+    runFrames(s, t, FRAME_PEAK_WINDOW, FX_FIRE, 1000, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(1000, s.renderPeakUs());   // and gone after two
+}
+
+// /debug documents the peak as "the last 256–512 frames": a slow first frame of a
+// bucket stays in it while it is one of the last 2 x FRAME_PEAK_WINDOW - 1 frames.
+void test_frame_stats_peak_window_is_exactly_two_buckets() {
+    FrameStats s;
+    uint32_t t = runFrames(s, 0, FRAME_PEAK_WINDOW, FX_FIRE, 1000, 24000, 1100);
+    t = runFrames(s, t, 1, FX_FIRE, 9000, 24000, 1100);
+    t = runFrames(s, t, 2 * FRAME_PEAK_WINDOW - 2, FX_FIRE, 1000, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(9000, s.renderPeakUs());
+    runFrames(s, t, 1, FX_FIRE, 1000, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(1000, s.renderPeakUs());
+}
+
+// =============================================================================
+//  Shared effect helpers (effect_math.h)
 // =============================================================================
 
 static float maxBrightness(Rgb8 c) { return (float)(c.r > c.g ? (c.r > c.b ? c.r : c.b) : (c.g > c.b ? c.g : c.b)); }
 
-void test_lava_dx_wraps_the_short_way_round() {
-    // Columns 0 and 19 are neighbours on the tube: one column apart, not 19.
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.0f * LAVA_ASPECT, lavaDx(0.0f, 19.0f));
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, lavaDx(3.0f, 7.0f), lavaDx(7.0f, 3.0f));
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, (COLUMNS / 2) * LAVA_ASPECT, lavaDx(0.0f, (float)(COLUMNS / 2)));
+// The renderers below are the functions the lamp runs (lava.cpp, aurora.cpp and
+// fireflies.cpp only add the clock and the temporal blend), so the brightness
+// and motion floors hold for what ships, not for a copy of it.
+static Rgb8 g_frame[NUM_LEDS], g_frame2[NUM_LEDS];
+
+static double frameMean(const Rgb8 *f) {
+    double sum = 0.0;
+    for (int i = 0; i < NUM_LEDS; i++) sum += maxBrightness(f[i]);
+    return sum / NUM_LEDS;
 }
+
+static double frameChange(const Rgb8 *a, const Rgb8 *b) {
+    double sum = 0.0;
+    for (int i = 0; i < NUM_LEDS; i++) sum += fabsf(maxBrightness(a[i]) - maxBrightness(b[i]));
+    return sum / NUM_LEDS;
+}
+
+static bool sameRgb(Rgb8 a, Rgb8 b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
+
+static uint16_t g_testRand = 0;
+static uint16_t testRand16() { g_testRand = (uint16_t)(g_testRand * 2053u + 13849u); return g_testRand; }
+
+void test_tube_dx_wraps_the_short_way_round() {
+    // Columns 0 and 19 are neighbours on the tube: one column apart, not 19.
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.0f * LAVA_ASPECT, tubeDx(0.0f, 19.0f));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, tubeDx(3.0f, 7.0f), tubeDx(7.0f, 3.0f));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, (COLUMNS / 2) * LAVA_ASPECT, tubeDx(0.0f, (float)(COLUMNS / 2)));
+}
+
+void test_pixel_index_puts_the_base_row_at_the_end_of_the_strip() {
+    TEST_ASSERT_EQUAL_INT(NUM_LEDS - COLUMNS, pixelIndex(0, 0));
+    TEST_ASSERT_EQUAL_INT(NUM_LEDS - 1, pixelIndex(COLUMNS - 1, 0));
+    TEST_ASSERT_EQUAL_INT(0, pixelIndex(0, ROWS - 1));
+}
+
+void test_frame_dt_caps_a_pause_and_survives_the_millis_wrap() {
+    uint32_t last = 1000;
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.025f, frameDt(1025, last, 0.1f));
+    TEST_ASSERT_EQUAL_UINT32(1025, last);
+    TEST_ASSERT_EQUAL_FLOAT(0.1f, frameDt(61025, last, 0.1f));          // a minute's pause is one capped step
+    last = 0xFFFFFFF0u;
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.026f, frameDt(10, last, 0.1f));   // 16 ms before the wrap + 10 after
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, frameDt(10, last, 0.1f));
+}
+
+void test_rand_range_spans_exactly_lo_to_hi() {
+    TEST_ASSERT_EQUAL_FLOAT(-1.0f, randRange(-1.0f, 1.0f, 0));
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, randRange(-1.0f, 1.0f, 65535));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 3.0f, randRange(2.0f, 4.0f, 32768));
+}
+
+void test_add_sat_clips_at_white() {
+    Rgb8 px = {250, 10, 0};
+    addSat(px, {10, 10, 0});
+    TEST_ASSERT_TRUE(sameRgb(px, {255, 20, 0}));
+}
+
+// =============================================================================
+//  Lava lamp (lava_math.h)
+// =============================================================================
 
 void test_lava_field_is_seamless_across_the_tube_join() {
     // A blob sitting on the join must look the same on both sides of it.
@@ -621,6 +824,57 @@ void test_lava_colour_brightens_monotonically_into_a_blob() {
     }
 }
 
+void test_lava_colour_shortcuts_change_no_value() {
+    // lavaColor() takes the rim once per frame, the liquid once per row and skips
+    // the wax where there is none. The straight five-mix form it replaced must
+    // give the same bytes for every field, row and theme.
+    for (uint8_t th = 0; th < THEME_COUNT; th++) {
+        const LavaPal p = lavaPalette(th);
+        for (int y = 0; y < ROWS; y++) {
+            const float yNorm = (float)y / (float)(ROWS - 1);
+            for (float f = 0.0f; f < 10.0f; f += 0.003f) {
+                const Rgb8 liquid = mixRgb({0, 0, 0}, p.liquid, 1.0f - 0.5f * yNorm);
+                const Rgb8 rim    = mixRgb({0, 0, 0}, p.wax, LAVA_RIM_SHADE);
+                const Rgb8 body   = mixRgb(rim, p.wax, smoothStep(LAVA_EDGE_LO, LAVA_CORE_LO, f));
+                const Rgb8 wax    = mixRgb(body, p.core, LAVA_CORE_MIX * smoothStep(LAVA_CORE_LO, LAVA_CORE_HI, f));
+                TEST_ASSERT_TRUE(sameRgb(mixRgb(liquid, wax, smoothStep(LAVA_EDGE_LO, LAVA_EDGE_HI, f)), lavaColor(p, f, yNorm)));
+            }
+        }
+    }
+}
+
+void test_lava_render_is_the_plain_colour_of_the_plain_field() {
+    const LavaBlob b[2] = {{4.0f, 12.0f, 3.0f}, {19.6f, 30.0f, 2.5f}};
+    const double times[] = {0.0, 7.3, 3e6};
+    for (double t : times) {
+        for (uint8_t th = 0; th < THEME_COUNT; th++) {
+            const LavaPal p = lavaPalette(th);
+            lavaRender(b, 2, t, th, g_frame);
+            for (int y = 0; y < ROWS; y++)
+                for (int x = 0; x < COLUMNS; x++) {
+                    const float f = lavaField(b, 2, (float)x, (float)y, lavaWobble((float)x, t));
+                    TEST_ASSERT_TRUE(sameRgb(lavaColor(p, f, (float)y / (float)(ROWS - 1)), g_frame[pixelIndex(x, y)]));
+                }
+        }
+    }
+    // A blob's centre is wax, clearly brighter than the liquid on the far side of the tube.
+    TEST_ASSERT_TRUE(maxBrightness(g_frame[pixelIndex(4, 12)]) > 3.0f * maxBrightness(g_frame[pixelIndex(14, 20)]));
+}
+
+void test_lava_start_up_keeps_every_blob_inside_its_ranges() {
+    LavaMotion m[LAVA_BLOBS];
+    for (int seed = 0; seed < 200; seed++) {
+        g_testRand = (uint16_t)(seed * 331);
+        lavaInit(m, LAVA_BLOBS, testRand16);
+        for (const LavaMotion &b : m) {
+            TEST_ASSERT_TRUE(b.x >= 0.0f && b.x <= (float)COLUMNS);
+            TEST_ASSERT_TRUE(fabsf(b.vx) <= LAVA_DRIFT_MAX);
+            TEST_ASSERT_TRUE(b.speed >= LAVA_SPEED_MIN && b.speed <= LAVA_SPEED_MAX);
+            TEST_ASSERT_TRUE(b.r >= LAVA_R_MIN && b.r <= LAVA_R_MAX);
+        }
+    }
+}
+
 // =============================================================================
 //  Aurora (aurora_math.h)
 // =============================================================================
@@ -695,15 +949,12 @@ void test_aurora_is_not_too_dark_to_see() {
     // brightness slider's minimum even at 100 %. Average the brightest channel
     // over the whole lamp for a minute of motion; the lava lamp sits near 80.
     for (uint8_t th = 0; th < THEME_COUNT; th++) {
-        const AuroraPal p = auroraPalette(th);
         double sum = 0.0;
         int    n   = 0;
-        for (float t = 0.0f; t < 60.0f; t += 0.5f)
-            for (int x = 0; x < COLUMNS; x++) {
-                const float c = auroraCurtain((float)x, t), h = auroraHem((float)x, t), r = auroraRay(x, t);
-                for (int y = 0; y < ROWS; y++, n++)
-                    sum += maxBrightness(auroraColor(p, c, r, 1.0f - AURORA_PULSE_DEPTH * 0.5f, (float)y, h));
-            }
+        for (double t = 0.0; t < 60.0; t += 0.5, n++) {
+            auroraRender(nullptr, 0, t, th, g_frame);
+            sum += frameMean(g_frame);
+        }
         TEST_ASSERT_TRUE(sum / n >= 60.0);
     }
 }
@@ -712,17 +963,46 @@ void test_aurora_visibly_moves() {
     // Regression: the first version changed each pixel by 6.9/255 per 0.5 s on
     // average and read as frozen light; the lava lamp manages ~15. Require at
     // least 12 so the curtains are seen to drift, fold and surge.
-    const AuroraPal p = auroraPalette(0);
-    auto frame = [&](float t, int x, int y) {
-        return maxBrightness(auroraColor(p, auroraCurtain((float)x, t), auroraRay(x, t) * auroraSurge((float)x, t),
-                                         1.0f, (float)y, auroraHem((float)x, t)));
-    };
     double sum = 0.0;
     int    n   = 0;
-    for (float t = 0.5f; t < 60.0f; t += 0.5f)
-        for (int x = 0; x < COLUMNS; x++)
-            for (int y = 0; y < ROWS; y++, n++) sum += fabsf(frame(t, x, y) - frame(t - 0.5f, x, y));
+    Rgb8  *prev = g_frame, *now = g_frame2;
+    auroraRender(nullptr, 0, 0.0, 0, prev);
+    for (double t = 0.5; t < 60.0; t += 0.5, n++) {
+        auroraRender(nullptr, 0, t, 0, now);
+        sum += frameChange(prev, now);
+        Rgb8 *swap = prev; prev = now; now = swap;
+    }
     TEST_ASSERT_TRUE(sum / n >= 12.0);
+}
+
+void test_aurora_render_is_the_plain_forms_plus_the_stars() {
+    const AuroraStar stars[2] = {{3, 30, 1.0f, 0.5f}, {17, 8, 0.7f, 2.0f}};
+    const double times[] = {0.0, 4.4, 9.1, 3e6};
+    for (double t : times) {
+        for (uint8_t th = 0; th < THEME_COUNT; th++) {
+            const AuroraPal p     = auroraPalette(th);
+            const float     pulse = 1.0f - AURORA_PULSE_DEPTH * (0.5f + 0.5f * sinf(wrapPhase(0.3 * t)));
+            auroraRender(nullptr, 0, t, th, g_frame);
+            for (int y = 0; y < ROWS; y++)
+                for (int x = 0; x < COLUMNS; x++) {
+                    const Rgb8 c = auroraColor(p, auroraCurtain((float)x, t), auroraRay(x, t) * auroraSurge((float)x, t),
+                                               pulse, (float)y, auroraHem((float)x, t));
+                    TEST_ASSERT_TRUE(sameRgb(c, g_frame[pixelIndex(x, y)]));
+                }
+            // Each star adds its twinkle to its own pixel and touches nothing else.
+            auroraRender(stars, 2, t, th, g_frame2);
+            for (int i = 0; i < NUM_LEDS; i++) {
+                Rgb8 want = g_frame[i];
+                for (const AuroraStar &s : stars) {
+                    if (i != pixelIndex(s.x, s.y)) continue;
+                    const float   tw = 0.5f + 0.5f * sinf(wrapPhase((double)s.rate * t) + s.phase);
+                    const uint8_t v  = (uint8_t)(AURORA_STAR_LEVEL * tw * tw);
+                    addSat(want, {v, v, v});
+                }
+                TEST_ASSERT_TRUE(sameRgb(want, g_frame2[i]));
+            }
+        }
+    }
 }
 
 void test_aurora_surge_sweeps_and_fades() {
@@ -741,6 +1021,17 @@ void test_aurora_surge_sweeps_and_fades() {
     TEST_ASSERT_TRUE(peak > 1.0f + 0.8f * AURORA_SURGE_GAIN);
 }
 
+void test_aurora_surge_band_travels_and_alternates_direction() {
+    // First surge starts at column 0 and runs upward through the columns; the
+    // second starts elsewhere and runs back. Both fade in from nothing to the full gain.
+    TEST_ASSERT_TRUE(auroraSurgeBand(1.0).pos < auroraSurgeBand(2.0).pos);
+    const double second = AURORA_SURGE_PERIOD;
+    TEST_ASSERT_TRUE(auroraSurgeBand(second + 0.5).pos > auroraSurgeBand(second + 1.0).pos);
+    TEST_ASSERT_TRUE(fabsf(auroraSurgeBand(second).pos - auroraSurgeBand(0.0).pos) > 1.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, auroraSurgeBand(second).gain);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, AURORA_SURGE_GAIN, auroraSurgeBand(second * 1.5).gain);
+}
+
 void test_aurora_colour_shifts_from_body_to_top_with_height() {
     // Default theme: green body low, violet top high — blue/green ratio rises.
     const AuroraPal p = auroraPalette(0);
@@ -754,36 +1045,6 @@ void test_aurora_colour_shifts_from_body_to_top_with_height() {
 //  Fireflies (firefly_math.h)
 // =============================================================================
 
-// Renders one frame the way fireflies.cpp does (without the temporal blend)
-// into brightest-channel values, for the brightness and motion floors below.
-static void flyFrame(const Firefly *fl, int n, uint8_t theme, float out[ROWS][COLUMNS]) {
-    const FlyPal p = flyPalette(theme);
-    float rgb[ROWS][COLUMNS][3];
-    for (int y = 0; y < ROWS; y++) {
-        const Rgb8 c = flyNight(p, (float)y / (float)(ROWS - 1));
-        for (int x = 0; x < COLUMNS; x++) { rgb[y][x][0] = c.r; rgb[y][x][1] = c.g; rgb[y][x][2] = c.b; }
-    }
-    for (int i = 0; i < n; i++) {
-        const float g = flyGlow(fl[i].phase, fl[i].flash);
-        const int cx = (int)lroundf(fl[i].x), cy = (int)lroundf(fl[i].y);
-        for (int dy = -FLY_REACH; dy <= FLY_REACH; dy++) {
-            const int y = cy + dy;
-            if (y < 0 || y >= ROWS) continue;
-            for (int dxi = -FLY_REACH; dxi <= FLY_REACH; dxi++) {
-                const int x = ((cx + dxi) % COLUMNS + COLUMNS) % COLUMNS;
-                const float dx = lavaDx((float)x, fl[i].x), ddy = (float)y - fl[i].y;
-                const Rgb8 c = flyLight(p, g * flyHalo(sqrtf(dx * dx + ddy * ddy)));
-                rgb[y][x][0] = fminf(255.0f, rgb[y][x][0] + c.r);
-                rgb[y][x][1] = fminf(255.0f, rgb[y][x][1] + c.g);
-                rgb[y][x][2] = fminf(255.0f, rgb[y][x][2] + c.b);
-            }
-        }
-    }
-    for (int y = 0; y < ROWS; y++)
-        for (int x = 0; x < COLUMNS; x++)
-            out[y][x] = fmaxf(rgb[y][x][0], fmaxf(rgb[y][x][1], rgb[y][x][2]));
-}
-
 static void flySwarm(Firefly *fl) {
     // Deterministic spread over the documented ranges.
     for (int i = 0; i < FLY_COUNT; i++) {
@@ -791,7 +1052,7 @@ static void flySwarm(Firefly *fl) {
         fl[i] = {u * COLUMNS, FLY_Y_MIN + v * (FLY_Y_MAX - FLY_Y_MIN), 6.283f * v,
                  FLY_SPEED_MIN + u * (FLY_SPEED_MAX - FLY_SPEED_MIN), 0.0f,
                  FLY_PERIOD_MIN + v * (FLY_PERIOD_MAX - FLY_PERIOD_MIN), FLY_FLASH_MIN + u * (FLY_FLASH_MAX - FLY_FLASH_MIN)};
-        fl[i].flash = flyFlashFor(fl[i].period, fl[i].flash);   // as initFlies() does
+        fl[i].flash = flyFlashFor(fl[i].period, fl[i].flash);   // as flyInit() does
         fl[i].phase = u * fl[i].period;
     }
 }
@@ -839,31 +1100,72 @@ void test_fireflies_are_not_too_dark_to_see() {
     for (uint8_t th = 0; th < THEME_COUNT; th++) {
         Firefly fl[FLY_COUNT];
         flySwarm(fl);
-        static float fr[ROWS][COLUMNS];
         double sum = 0.0;
-        int    n   = 0;
         for (int step = 0; step < 240; step++) {
             for (int i = 0; i < FLY_COUNT; i++) flyStep(fl[i], 0.25f, ((step * 31 + i * 17) % 200) / 100.0f - 1.0f);
-            flyFrame(fl, FLY_COUNT, th, fr);
-            for (int y = 0; y < ROWS; y++) for (int x = 0; x < COLUMNS; x++, n++) sum += fr[y][x];
+            flyRender(fl, FLY_COUNT, th, g_frame);
+            sum += frameMean(g_frame);
         }
-        TEST_ASSERT_TRUE(sum / n >= 40.0);
+        TEST_ASSERT_TRUE(sum / 240 >= 40.0);
     }
 }
 
 void test_fireflies_visibly_move_and_flash() {
     Firefly fl[FLY_COUNT];
     flySwarm(fl);
-    static float a[ROWS][COLUMNS], b[ROWS][COLUMNS];
-    flyFrame(fl, FLY_COUNT, 0, a);
+    Rgb8 *prev = g_frame, *now = g_frame2;
+    flyRender(fl, FLY_COUNT, 0, prev);
     double sum = 0.0;
-    int    n   = 0;
     for (int step = 0; step < 120; step++) {
         for (int i = 0; i < FLY_COUNT; i++) flyStep(fl[i], 0.5f, ((step * 13 + i * 29) % 200) / 100.0f - 1.0f);
-        flyFrame(fl, FLY_COUNT, 0, b);
-        for (int y = 0; y < ROWS; y++) for (int x = 0; x < COLUMNS; x++, n++) { sum += fabsf(b[y][x] - a[y][x]); a[y][x] = b[y][x]; }
+        flyRender(fl, FLY_COUNT, 0, now);
+        sum += frameChange(prev, now);
+        Rgb8 *swap = prev; prev = now; now = swap;
     }
-    TEST_ASSERT_TRUE(sum / n >= 12.0);
+    TEST_ASSERT_TRUE(sum / 120 >= 12.0);
+}
+
+void test_fly_render_lights_only_the_window_round_a_fly() {
+    // No flies: the night meadow alone. One fly at full flash on the tube join:
+    // brightest at its own pixel, lit on both sides of the join, and nothing
+    // beyond FLY_REACH is touched.
+    for (uint8_t th = 0; th < THEME_COUNT; th++) {
+        const FlyPal p = flyPalette(th);
+        flyRender(nullptr, 0, th, g_frame);
+        for (int y = 0; y < ROWS; y++)
+            for (int x = 0; x < COLUMNS; x++)
+                TEST_ASSERT_TRUE(sameRgb(flyNight(p, (float)y / (float)(ROWS - 1)), g_frame[pixelIndex(x, y)]));
+
+        const float   flash = 1.6f;
+        const Firefly f[1]  = {{0.0f, 20.0f, 0.0f, 1.0f, FLY_RISE * flash, 3.0f, flash}};
+        flyRender(f, 1, th, g_frame2);
+        TEST_ASSERT_TRUE(maxBrightness(g_frame2[pixelIndex(0, 20)]) >= 250.0f);
+        TEST_ASSERT_TRUE(maxBrightness(g_frame2[pixelIndex(1, 20)]) > maxBrightness(g_frame[pixelIndex(1, 20)]));
+        TEST_ASSERT_TRUE(sameRgb(g_frame2[pixelIndex(1, 20)], g_frame2[pixelIndex(COLUMNS - 1, 20)]));
+        for (int y = 0; y < ROWS; y++)
+            for (int x = FLY_REACH + 1; x < COLUMNS - FLY_REACH; x++)
+                TEST_ASSERT_TRUE(sameRgb(g_frame[pixelIndex(x, y)], g_frame2[pixelIndex(x, y)]));
+        for (int x = 0; x < COLUMNS; x++) {
+            TEST_ASSERT_TRUE(sameRgb(g_frame[pixelIndex(x, 20 - FLY_REACH - 1)], g_frame2[pixelIndex(x, 20 - FLY_REACH - 1)]));
+            TEST_ASSERT_TRUE(sameRgb(g_frame[pixelIndex(x, 20 + FLY_REACH + 1)], g_frame2[pixelIndex(x, 20 + FLY_REACH + 1)]));
+        }
+    }
+}
+
+void test_fly_start_up_keeps_every_fly_inside_its_ranges() {
+    Firefly fl[FLY_COUNT];
+    for (int seed = 0; seed < 50; seed++) {
+        g_testRand = (uint16_t)(seed * 977);
+        flyInit(fl, FLY_COUNT, testRand16);
+        for (const Firefly &f : fl) {
+            TEST_ASSERT_TRUE(f.x >= 0.0f && f.x <= (float)COLUMNS);
+            TEST_ASSERT_TRUE(f.y >= FLY_Y_MIN && f.y <= FLY_Y_MAX);
+            TEST_ASSERT_TRUE(f.speed >= FLY_SPEED_MIN && f.speed <= FLY_SPEED_MAX);
+            TEST_ASSERT_TRUE(f.period >= FLY_PERIOD_MIN && f.period <= FLY_PERIOD_MAX);
+            TEST_ASSERT_TRUE(f.flash <= f.period * FLY_FLASH_MAX_SHARE + 1e-5f);
+            TEST_ASSERT_TRUE(f.phase >= 0.0f && f.phase <= f.period);
+        }
+    }
 }
 
 // =============================================================================
@@ -891,10 +1193,12 @@ void test_per_frame_phase_helpers_equal_the_plain_forms() {
     const double times[] = {0.0, 12.34, 3e6, 1e9};
     for (double t : times) {
         const AuroraPhases ap = auroraPhases(t);
+        const AuroraSurgeBand sb = auroraSurgeBand(t);
         const LavaWobblePhases lp = lavaWobblePhases(t);
         for (int x = 0; x < COLUMNS; x++) {
             TEST_ASSERT_EQUAL_FLOAT(auroraCurtain((float)x, t), auroraCurtainAt((float)x, ap));
             TEST_ASSERT_EQUAL_FLOAT(auroraHem((float)x, t), auroraHemAt((float)x, ap));
+            TEST_ASSERT_EQUAL_FLOAT(auroraSurge((float)x, t), auroraSurgeAt((float)x, sb));
             TEST_ASSERT_EQUAL_FLOAT(lavaWobble((float)x, t), lavaWobbleAt((float)x, lp));
         }
     }
@@ -1024,8 +1328,24 @@ int main() {
     RUN_TEST(test_mqtt_neither_b_nor_state);
     RUN_TEST(test_mqtt_huge_b_is_full_brightness_not_off);
     RUN_TEST(test_mqtt_b_clamps_low_and_truncates);
+    RUN_TEST(test_us_ema_first_sample_is_the_average);
+    RUN_TEST(test_us_ema_weighs_one_frame_at_one_sixteenth);
+    RUN_TEST(test_us_ema_settles_exactly_on_a_steady_input_from_both_sides);
+    RUN_TEST(test_us_ema_stays_between_its_samples);
+    RUN_TEST(test_us_ema_clamps_instead_of_overflowing);
+    RUN_TEST(test_fps_is_derived_from_the_frame_period_in_tenths);
+    RUN_TEST(test_overlay_frames_count_toward_no_effect);
+    RUN_TEST(test_frame_stats_split_render_show_and_period);
+    RUN_TEST(test_frame_stats_are_unaffected_by_the_micros_wrap);
+    RUN_TEST(test_frame_stats_keep_one_render_average_per_effect);
+    RUN_TEST(test_frame_stats_peak_shows_at_once_and_expires_within_two_windows);
+    RUN_TEST(test_frame_stats_peak_window_is_exactly_two_buckets);
 
-    RUN_TEST(test_lava_dx_wraps_the_short_way_round);
+    RUN_TEST(test_tube_dx_wraps_the_short_way_round);
+    RUN_TEST(test_pixel_index_puts_the_base_row_at_the_end_of_the_strip);
+    RUN_TEST(test_frame_dt_caps_a_pause_and_survives_the_millis_wrap);
+    RUN_TEST(test_rand_range_spans_exactly_lo_to_hi);
+    RUN_TEST(test_add_sat_clips_at_white);
     RUN_TEST(test_lava_field_is_seamless_across_the_tube_join);
     RUN_TEST(test_lava_blob_centre_is_wax_and_far_liquid_is_not);
     RUN_TEST(test_lava_two_nearby_blobs_merge);
@@ -1035,6 +1355,9 @@ int main() {
     RUN_TEST(test_lava_wax_is_never_dark_in_any_theme);
     RUN_TEST(test_lava_liquid_is_dim_and_lit_from_below);
     RUN_TEST(test_lava_colour_brightens_monotonically_into_a_blob);
+    RUN_TEST(test_lava_colour_shortcuts_change_no_value);
+    RUN_TEST(test_lava_render_is_the_plain_colour_of_the_plain_field);
+    RUN_TEST(test_lava_start_up_keeps_every_blob_inside_its_ranges);
     RUN_TEST(test_aurora_waves_are_seamless_across_the_tube_join);
     RUN_TEST(test_aurora_curtain_has_open_sky_and_full_curtain);
     RUN_TEST(test_aurora_hem_stays_on_the_lamp);
@@ -1045,13 +1368,17 @@ int main() {
     RUN_TEST(test_aurora_colour_shifts_from_body_to_top_with_height);
     RUN_TEST(test_aurora_is_not_too_dark_to_see);
     RUN_TEST(test_aurora_visibly_moves);
+    RUN_TEST(test_aurora_render_is_the_plain_forms_plus_the_stars);
     RUN_TEST(test_aurora_surge_sweeps_and_fades);
+    RUN_TEST(test_aurora_surge_band_travels_and_alternates_direction);
     RUN_TEST(test_fly_glow_rises_peaks_fades_and_keeps_an_ember);
     RUN_TEST(test_fly_step_wraps_round_the_tube_and_bounces_off_top_and_bottom);
     RUN_TEST(test_fly_halo_is_half_at_its_radius_and_negligible_at_reach);
     RUN_TEST(test_fly_light_is_dark_when_off_and_whitens_at_full_flash);
     RUN_TEST(test_fireflies_are_not_too_dark_to_see);
     RUN_TEST(test_fireflies_visibly_move_and_flash);
+    RUN_TEST(test_fly_render_lights_only_the_window_round_a_fly);
+    RUN_TEST(test_fly_start_up_keeps_every_fly_inside_its_ranges);
     RUN_TEST(test_effect_clocks_stay_smooth_after_months_of_uptime);
     RUN_TEST(test_wrap_phase_stays_within_two_pi);
     RUN_TEST(test_per_frame_phase_helpers_equal_the_plain_forms);

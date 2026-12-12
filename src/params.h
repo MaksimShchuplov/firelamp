@@ -9,18 +9,19 @@
 //  PARAMETER REGISTRY — single source of truth for every UI parameter
 // =============================================================================
 // Each parameter used to be described by its range in config.h, clamped
-// independently in handlers.cpp / mqtt.cpp / presets.cpp, and
+// independently in handlers.cpp / mqtt.cpp / presets.cpp / network.cpp, and
 // listed across five parallel arrays in presets.cpp. The registry collapses the
-// JSON/MQTT key, live atomic, default, range and change side-effect into one
-// table. It does not own everything: NVS key names (flushPrefs / loadSettings),
-// the HTTP set handlers and the UI mirrors are still written by hand.
+// JSON/MQTT key, NVS key, live atomic, default, range and change side-effect into
+// one table, which drives presets, MQTT, flushPrefs() and loadSettings(). The HTTP
+// set handlers and the UI mirrors are still written by hand.
 //
 // autoJson = false marks parameters whose JSON handling is NOT a plain clamp
 // (brightness goes through setBright()/gamma and the MQTT ON/OFF state machine),
 // so applyJsonParams() skips them and the callers apply them explicitly.
 
 struct ParamDesc {
-    const char           *key;       // NVS key suffix, JSON field, MQTT field
+    const char           *key;       // preset NVS key suffix, JSON field, MQTT field
+    const char           *nvsKey;    // key in the "lamp" namespace; saved settings live under it, so never rename
     std::atomic<uint8_t> *value;     // live cross-core value
     uint8_t               def;       // factory default
     uint8_t               lo, hi;    // inclusive clamp range

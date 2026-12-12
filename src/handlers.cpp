@@ -3,9 +3,11 @@
 #include <esp_system.h>
 #include "globals.h"
 #include "text_utils.h"
+#include "frame_stats.h"
 #include "net_helpers.h"
 #include "page.h"
 #include "mqtt.h"
+#include "params.h"
 
 // Rejects requests without our custom header — blocks cross-origin CSRF attempts.
 // Browser CORS pre-flight fails for cross-origin requests that set custom headers,
@@ -53,13 +55,8 @@ void sendVal() {
 // setup() calls before startNetwork()).
 bool flushPrefs() {
     bool ok = true;
-    ok &= (prefs.putUChar("bright2",  uiBright)  != 0);
-    ok &= (prefs.putUChar("contrast", uiContrast) != 0);
-    ok &= (prefs.putUChar("cooling",  uiCooling)  != 0);
-    ok &= (prefs.putUChar("sparking", uiSparking) != 0);
-    ok &= (prefs.putUChar("blend",    uiBlend)    != 0);
-    ok &= (prefs.putUChar("theme",    uiTheme)    != 0);
-    ok &= (prefs.putUChar("fx",       uiFx)       != 0);
+    for (size_t i = 0; i < PARAM_COUNT; i++)
+        ok &= (prefs.putUChar(PARAMS[i].nvsKey, *PARAMS[i].value) != 0);
     ok &= (prefs.putUChar("bright_on", lastOnBright) != 0);
     return ok;
 }
@@ -195,23 +192,40 @@ static void handleDebug() {
     uint32_t watermark = ledTaskHandle ? uxTaskGetStackHighWaterMark(ledTaskHandle) : 0;
     String   ssid      = jsonEscape(WiFi.SSID());
     String   ip        = WiFi.localIP().toString();
+    const uint32_t fps10 = fpsTenths(framePeriodUs.load(std::memory_order_relaxed));
+    String   perFx;
+    for (int fx = 0; fx < FX_COUNT; fx++) {
+        if (fx) perFx += ',';
+        perFx += String(fxRenderUs[fx].load(std::memory_order_relaxed));
+    }
     snprintf(j, sizeof(j),
              "{\"uptime_s\":%lu,\"free_heap\":%u,\"min_heap\":%u,"
-             "\"led_stack_free\":%lu,\"task_count\":%u,"
+             // loop_stack_free: this handler runs on loopTask, the task that also
+             // does the TLS for /checkupdate and /update on its 8 KB stack.
+             "\"led_stack_free\":%lu,\"loop_stack_free\":%lu,\"task_count\":%u,"
              "\"rssi_dbm\":%d,\"ssid\":\"%s\",\"ip\":\"%s\","
              "\"b\":%d,\"c\":%d,\"co\":%d,\"sp\":%d,\"bl\":%d,\"th\":%d,\"fx\":%d,"
              "\"bright_raw\":%d,\"power_mw\":%lu,\"upd\":%d,"
+             "\"render_us\":%lu,\"show_us\":%lu,\"frame_us\":%lu,\"fps\":%lu.%lu,"
+             "\"render_peak_us\":%lu,\"render_us_fx\":[%s],"
              "\"version\":\"" FIRMWARE_VERSION "\"}",
              (unsigned long)(millis() / 1000),
              (unsigned)ESP.getFreeHeap(),
              (unsigned)ESP.getMinFreeHeap(),
              (unsigned long)watermark,
+             (unsigned long)uxTaskGetStackHighWaterMark(NULL),
              (unsigned)uxTaskGetNumberOfTasks(),
              (int)WiFi.RSSI(), ssid.c_str(), ip.c_str(),
              (int)uiBright, (int)uiContrast, (int)uiCooling,
              (int)uiSparking, (int)uiBlend, (int)uiTheme, (int)uiFx,
              (int)appliedRaw, (unsigned long)currentPowerMw,
-             updatePending ? 1 : 0);
+             updatePending ? 1 : 0,
+             (unsigned long)frameRenderUs.load(std::memory_order_relaxed),
+             (unsigned long)frameShowUs.load(std::memory_order_relaxed),
+             (unsigned long)framePeriodUs.load(std::memory_order_relaxed),
+             (unsigned long)(fps10 / 10), (unsigned long)(fps10 % 10),
+             (unsigned long)frameRenderPeakUs.load(std::memory_order_relaxed),
+             perFx.c_str());
     server.send(200, "application/json", j);
 }
 

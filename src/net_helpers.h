@@ -34,4 +34,3 @@ void registerOtaHandlers();     // ota.cpp:      checkupdate, update
 void startAutoUpdateTask();     // ota.cpp:      launch background version-check FreeRTOS task
 void registerFlashHandlers();   // flash.cpp:    /flash manual firmware upload (recovery)
 void registerPwaHandlers();     // pwa.cpp:      manifest.json, icon.png
-void loadSettings();
