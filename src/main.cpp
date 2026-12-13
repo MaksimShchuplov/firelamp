@@ -249,6 +249,9 @@ void setup() {
 #endif
     FastLED.setBrightness(BRIGHT_RAW_BOOT);   // keeps FastLED in step with appliedRaw's initial value
 
+    // After a crash only, and while the strip is dark and no LED task runs yet.
+    reportCrashDump();
+
     std::fill(std::begin(windDir),    std::end(windDir),    0.0f);
     std::fill(std::begin(windTarget), std::end(windTarget), 0.0f);
 

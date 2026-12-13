@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cfloat>
+#include <cstdio>
 #include "config.h"
 
 struct MqttBrightDelta {
@@ -87,4 +88,73 @@ inline MqttBrightDelta mqttResolveBright(
     }
 
     return d;
+}
+
+// What POST /setmqtt does with the saved password. It is kept for an empty
+// field only while the broker (address and port) stays the same: kept across a
+// change, the lamp would send it in the clear to whatever host the request
+// named, which is how a write-only password could be read out. The username is
+// not part of the rule: under another username the password still goes only to
+// the broker it was saved for. "-" is the explicit clear.
+enum class MqttPwAction { Keep, Store, Clear };
+inline MqttPwAction mqttPasswordAction(const char *pw, bool brokerChanged) {
+    if (pw[0] == '-' && pw[1] == '\0') return MqttPwAction::Clear;
+    if (pw[0] != '\0')                 return MqttPwAction::Store;
+    return brokerChanged ? MqttPwAction::Clear : MqttPwAction::Keep;
+}
+
+// Effect names Home Assistant shows, indexed by fx (FX_FIRE .. FX_FIREFLIES);
+// the same words as the web UI's buttons. No ' " or \ in a name: they go into
+// JSON strings and Jinja literals unescaped.
+static const char *const MQTT_FX_NAMES[] = {"Flames", "Lava", "Aurora", "Fireflies"};
+static_assert(sizeof(MQTT_FX_NAMES) / sizeof(MQTT_FX_NAMES[0]) == FX_COUNT, "one Home Assistant effect name per effect");
+
+// Home Assistant MQTT Discovery config for the lamp's light entity. prefix is the
+// topic prefix, already JSON-escaped. Returns the length, or -1 if it does not
+// fit in len (buf is then not to be published: truncated JSON on a retained
+// discovery topic breaks the entity silently).
+// The effect is the existing "fx" number in both directions, translated by HA:
+// fx_val_tpl indexes the name list with value_json.fx, fx_cmd_tpl looks the
+// chosen name up in a dict literal. Plain Jinja subscripts, no filters.
+inline int mqttDiscoveryPayload(char *buf, size_t len, const char *uid, const char *prefix, const char *sw) {
+    char jsonList[96], jinjaList[96], jinjaMap[112];
+    size_t a = 0, b = 0, c = 0;
+    for (int i = 0; i < FX_COUNT; i++) {
+        const char *sep = i ? "," : "";
+        int na = snprintf(jsonList + a,  sizeof(jsonList) - a,  "%s\"%s\"", sep, MQTT_FX_NAMES[i]);
+        int nb = snprintf(jinjaList + b, sizeof(jinjaList) - b, "%s'%s'",   sep, MQTT_FX_NAMES[i]);
+        int nc = snprintf(jinjaMap + c,  sizeof(jinjaMap) - c,  "%s'%s':%d", sep, MQTT_FX_NAMES[i], i);
+        if (na < 0 || nb < 0 || nc < 0) return -1;
+        a += (size_t)na; b += (size_t)nb; c += (size_t)nc;
+        if (a >= sizeof(jsonList) || b >= sizeof(jinjaList) || c >= sizeof(jinjaMap)) return -1;
+    }
+    int n = snprintf(buf, len,
+        // name:null = entity named after the device only. HA ≥ 2023.8 prepends
+        // dev.name to a non-null entity name, giving "Fire Lamp Fire Lamp".
+        "{\"name\":null,\"uniq_id\":\"%s\","
+        "\"stat_t\":\"%s/state\",\"cmd_t\":\"%s/set\","
+        "\"avty_t\":\"%s/avail\","
+        "\"stat_val_tpl\":\"{{ value_json.state }}\","
+        // pl_on/pl_off are used in BOTH directions by HA's default light schema:
+        // published to cmd_t, and string-compared against the templated state
+        // payload. They must therefore match what stat_val_tpl yields (ON/OFF),
+        // or the entity never leaves "unknown".
+        "\"pl_on\":\"ON\",\"pl_off\":\"OFF\","
+        "\"bri_stat_t\":\"%s/state\",\"bri_val_tpl\":\"{{ value_json.b }}\","
+        "\"bri_cmd_t\":\"%s/set\",\"bri_cmd_tpl\":\"{\\\"b\\\":{{ value }}}\",\"bri_scl\":100,"
+        "\"fx_stat_t\":\"%s/state\",\"fx_val_tpl\":\"{{ [%s][value_json.fx] }}\","
+        "\"fx_cmd_t\":\"%s/set\",\"fx_cmd_tpl\":\"{\\\"fx\\\":{{ {%s}[value] }}}\","
+        "\"fx_list\":[%s],"
+        "\"dev\":{\"ids\":[\"%s\"],\"name\":\"Fire Lamp\",\"mdl\":\"FireLamp ESP32-S3\","
+        "\"sw\":\"%s\"}}",
+        uid, prefix, prefix, prefix, prefix, prefix,
+        prefix, jinjaList, prefix, jinjaMap, jsonList, uid, sw);
+    return (n < 0 || (size_t)n >= len) ? -1 : n;
+}
+
+// PubSubClient refuses a publish unless its buffer holds the fixed header
+// (up to 5 bytes), the 2-byte topic length, the topic and the payload, and
+// reports that only through publish()'s return value.
+inline size_t mqttPublishBytes(size_t topicLen, size_t payloadLen) {
+    return 5 + 2 + topicLen + payloadLen;
 }

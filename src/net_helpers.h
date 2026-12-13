@@ -6,10 +6,19 @@
 //  Shared HTTP utilities — implemented in handlers.cpp
 // =============================================================================
 
-// CSRF guard: rejects requests without X-Requested-With: firelamp header.
-// Browser CORS pre-flight fails for cross-origin requests that set custom headers,
-// so any request that reaches this check with the header set came from our own page.
+// Guard of every state-changing endpoint: sends 403 and returns false unless the
+// request carries X-Requested-With: firelamp AND its Host is the lamp itself.
+// The header stops other sites' pages (a cross-origin request with a custom
+// header fails its CORS pre-flight). It does not stop DNS rebinding, where the
+// attacker's page becomes same-origin; the Host check does (isLampHost(),
+// text_utils.h). Neither stops a non-browser client on the LAN, which can send
+// both: this is not authentication.
 [[nodiscard]] bool isWebRequest();
+
+// The Host half alone, for read-only endpoints whose answer is worth hiding from
+// a rebound page (/getmqtt, /info, /log). requireLampHost() sends the 403.
+[[nodiscard]] bool hostIsLamp();
+[[nodiscard]] bool requireLampHost();
 
 // Parses a bounded integer query arg. Returns false on failure; caller sends the error response.
 [[nodiscard]] bool parseIntArg(const char *name, int lo, int hi, int &out);

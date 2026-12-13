@@ -3,6 +3,7 @@
 #include <Update.h>
 #include <esp_system.h>
 #include <esp_ota_ops.h>
+#include <esp_core_dump.h>
 #include <FastLED.h>
 #include "globals.h"
 
@@ -24,10 +25,13 @@ static void blankStripBeforeParking() {
 // Tagging the slot (not a bare flag) matters: an older image that never clears
 // the tag must not block a rollback after a later update into the other slot.
 // Normal power-ons and OTA-triggered restarts are ignored.
+static bool resetWasCrash() {
+    const esp_reset_reason_t r = esp_reset_reason();
+    return r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT;
+}
+
 void safeBootCheck() {
-    esp_reset_reason_t r = esp_reset_reason();
-    if (r != ESP_RST_PANIC && r != ESP_RST_INT_WDT &&
-        r != ESP_RST_TASK_WDT && r != ESP_RST_WDT) return;
+    if (!resetWasCrash()) return;
 
     Preferences p;
     p.begin("boot", false);
@@ -61,6 +65,45 @@ void safeBootCheck() {
         LOG_WARN("crash %lu/3 — incrementing counter", (unsigned long)crashes);
         p.putUInt("crashes", crashes);
         p.end();
+    }
+}
+
+// The panic handler writes a core dump to flash on every crash and nothing read
+// it. On the boot after a crash this puts what it says into /log: the task, the
+// PC and the backtrace addresses, which addr2line turns into file:line against
+// the firmware.elf of that build. Then the dump is erased, so that a later
+// crash which leaves none (an RTC watchdog reset writes no dump) cannot be
+// reported with this one's addresses. Only after a crash reset, so a normal
+// boot costs one esp_reset_reason() call.
+// Called from setup() before the LED tasks exist: the erase stops both cores
+// for its flash operations, which would otherwise stutter the boot bar.
+void reportCrashDump() {
+    if (!resetWasCrash()) return;
+    const uint32_t t0 = millis();
+    esp_core_dump_summary_t dump;
+    const bool have = esp_core_dump_get_summary(&dump) == ESP_OK;
+    if (have) {
+        // After a rollback the dump on flash is the other image's: its addresses
+        // mean nothing against this firmware's ELF.
+        char running[sizeof(dump.app_elf_sha256)] = "";
+        esp_ota_get_app_elf_sha256(running, sizeof(running));
+        const bool ours = strncmp(running, (const char *)dump.app_elf_sha256, sizeof(running)) == 0;
+        LOG_ERROR("crash dump: task %.15s, PC 0x%08lx, cause %lu, vaddr 0x%08lx, ELF %.16s (%s)",
+                  dump.exc_task, (unsigned long)dump.exc_pc, (unsigned long)dump.ex_info.exc_cause,
+                  (unsigned long)dump.ex_info.exc_vaddr, (const char *)dump.app_elf_sha256,
+                  ours ? "this firmware" : "NOT this firmware");
+        char bt[CRASH_BT_FRAMES * 11 + 1] = "";
+        const uint32_t depth = min(dump.exc_bt_info.depth, (uint32_t)CRASH_BT_FRAMES);
+        for (uint32_t i = 0; i < depth; i++)
+            snprintf(bt + i * 11, sizeof(bt) - i * 11, " 0x%08lx", (unsigned long)dump.exc_bt_info.bt[i]);
+        LOG_ERROR("crash backtrace%s:%s", dump.exc_bt_info.corrupted ? " (corrupted)" : "", bt);
+    } else {
+        LOG_WARN("this crash left no readable core dump");
+    }
+    if (have || esp_core_dump_image_check() == ESP_OK) {
+        const esp_err_t err = esp_core_dump_image_erase();
+        LOG_INFO("core dump %s (read + erase took %lu ms)", err == ESP_OK ? "erased" : "NOT erased",
+                 (unsigned long)(millis() - t0));
     }
 }
 

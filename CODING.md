@@ -53,7 +53,8 @@ Do NOT touch `network.cpp` or `net_helpers.h` for a single endpoint addition.
 Declared in `net_helpers.h`, implemented in `handlers.cpp`:
 
 ```cpp
-bool   isWebRequest();                             // CSRF guard — call at top of mutating handlers
+bool   isWebRequest();                             // CSRF header + Host guard — call at top of mutating handlers
+bool   requireLampHost();                          // the Host half alone (DNS rebinding) — for read-only handlers with something to hide
 bool   parseIntArg(const char*, int lo, int hi, int&); // parse + range-check a query param
 String jsonEscape(const String&);                  // escape for JSON string value
 void   sendVal();                                  // send current lamp state as JSON
@@ -95,6 +96,7 @@ static void handleXxx() {
 
 CSRF guard exceptions (read-only, no outbound requests): `/` (the page), `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/manifest.json`, `/icon.png`, `/app.css`, `/app.js`, and `GET /flash` (the upload form; the `POST` checks the header).
 `/debug` is NOT an exception — it exposes SSID, heap details, and all tuning params, so it keeps the guard.
+Of the exceptions, `/info`, `/log` and `/getmqtt` still call `requireLampHost()`: no header, but the `Host` must be the lamp (`isLampHost()`, `text_utils.h`), so a DNS-rebound page cannot read them. The `/flash` upload checks both at its start (`hostIsLamp()`).
 
 ## Code style
 

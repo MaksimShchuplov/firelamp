@@ -137,6 +137,7 @@ void updateWind();
 void blankStripForRestart();
 
 void safeBootCheck();
+void reportCrashDump();
 void markBootSuccess();
 
 void loadSettings();

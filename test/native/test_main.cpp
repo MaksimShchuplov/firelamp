@@ -1767,6 +1767,185 @@ void test_fly_flash_is_always_shorter_than_its_cycle() {
 }
 
 // =============================================================================
+//  isLampHost — the Host allow-list behind isWebRequest() and the /flash upload
+// =============================================================================
+
+static bool lampHost(const char *host) { return isLampHost(host, "firelamp", "192.168.1.57", ""); }
+
+void test_lamp_host_accepts_the_lamps_own_names_and_address() {
+    TEST_ASSERT_TRUE(lampHost("firelamp.local"));
+    TEST_ASSERT_TRUE(lampHost("firelamp"));
+    TEST_ASSERT_TRUE(lampHost("192.168.1.57"));
+}
+
+void test_lamp_host_accepts_port_80_and_no_other_port() {
+    TEST_ASSERT_TRUE(lampHost("firelamp.local:80"));
+    TEST_ASSERT_TRUE(lampHost("firelamp:80"));
+    TEST_ASSERT_TRUE(lampHost("192.168.1.57:80"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.local:8080"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.local:8"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.local:"));
+    TEST_ASSERT_FALSE(lampHost("192.168.1.57:443"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.local:80:80"));
+    TEST_ASSERT_FALSE(lampHost(":80"));
+}
+
+void test_lamp_host_ignores_case() {
+    TEST_ASSERT_TRUE(lampHost("FireLamp.Local"));
+    TEST_ASSERT_TRUE(lampHost("FIRELAMP"));
+    TEST_ASSERT_TRUE(isLampHost("firelamp.local", "FireLamp", "", ""));
+}
+
+void test_lamp_host_accepts_one_trailing_dot() {
+    TEST_ASSERT_TRUE(lampHost("firelamp.local."));
+    TEST_ASSERT_TRUE(lampHost("firelamp.local.:80"));
+    TEST_ASSERT_TRUE(lampHost("firelamp."));
+    TEST_ASSERT_FALSE(lampHost("firelamp.local.."));
+    TEST_ASSERT_FALSE(lampHost("."));
+}
+
+// The attack: any name the attacker controls, pointed at the lamp's address.
+void test_lamp_host_refuses_lookalike_names() {
+    TEST_ASSERT_FALSE(lampHost("firelamp.local.evil.com"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.evil.com"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.xyz"));
+    TEST_ASSERT_FALSE(lampHost("evil-firelamp.local"));
+    TEST_ASSERT_FALSE(lampHost("xfirelamp"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.localx"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.loca"));
+    TEST_ASSERT_FALSE(lampHost("firelam"));
+    TEST_ASSERT_FALSE(lampHost("192.168.1.57.evil.com"));
+    TEST_ASSERT_FALSE(lampHost("192.168.1.57.local"));
+    TEST_ASSERT_FALSE(lampHost("evil.com"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.local@evil.com"));
+    TEST_ASSERT_FALSE(lampHost(" firelamp.local"));
+    TEST_ASSERT_FALSE(lampHost("firelamp.local "));
+}
+
+void test_lamp_host_accepts_only_the_lamps_current_address() {
+    TEST_ASSERT_FALSE(lampHost("192.168.1.5"));
+    TEST_ASSERT_FALSE(lampHost("192.168.1.570"));
+    TEST_ASSERT_FALSE(lampHost("192.168.1.58"));
+    TEST_ASSERT_FALSE(lampHost("192.168.4.1"));
+    TEST_ASSERT_FALSE(lampHost("192.168.001.057"));
+    TEST_ASSERT_FALSE(lampHost("[::1]"));
+    TEST_ASSERT_FALSE(lampHost("[fe80::1]:80"));
+    TEST_ASSERT_TRUE(isLampHost("192.168.4.1", "firelamp", "192.168.1.57", "192.168.4.1"));
+    TEST_ASSERT_TRUE(isLampHost("192.168.4.1:80", "firelamp", "0.0.0.0", "192.168.4.1"));
+}
+
+void test_lamp_host_refuses_an_empty_or_missing_host() {
+    TEST_ASSERT_FALSE(lampHost(""));
+    TEST_ASSERT_FALSE(lampHost(nullptr));
+    // An interface that is down reports "" or 0.0.0.0: neither may make an empty
+    // or all-zero Host pass.
+    TEST_ASSERT_FALSE(isLampHost("", "firelamp", "", ""));
+    TEST_ASSERT_FALSE(isLampHost("", "", "", ""));
+    TEST_ASSERT_FALSE(isLampHost(".local", "", "", ""));
+    TEST_ASSERT_FALSE(isLampHost("0.0.0.0", "firelamp", "0.0.0.0", "0.0.0.0"));
+    TEST_ASSERT_FALSE(isLampHost("0.0.0.0", "firelamp", "", ""));
+    TEST_ASSERT_TRUE(isLampHost("firelamp.local", "firelamp", nullptr, nullptr));
+    TEST_ASSERT_TRUE(isLampHost("0.0.0.05", "firelamp", "0.0.0.05", ""));
+}
+
+// =============================================================================
+//  mqttPasswordAction — what POST /setmqtt does with the saved password
+// =============================================================================
+
+void test_mqtt_password_is_kept_only_while_the_broker_stays() {
+    TEST_ASSERT_TRUE(mqttPasswordAction("", false) == MqttPwAction::Keep);
+    // The leak this closes: an empty field plus a new address made the lamp send
+    // the saved password to that address.
+    TEST_ASSERT_TRUE(mqttPasswordAction("", true) == MqttPwAction::Clear);
+}
+
+void test_mqtt_password_typed_is_stored_and_dash_clears() {
+    TEST_ASSERT_TRUE(mqttPasswordAction("secret", false) == MqttPwAction::Store);
+    TEST_ASSERT_TRUE(mqttPasswordAction("secret", true) == MqttPwAction::Store);
+    TEST_ASSERT_TRUE(mqttPasswordAction("-", false) == MqttPwAction::Clear);
+    TEST_ASSERT_TRUE(mqttPasswordAction("-", true) == MqttPwAction::Clear);
+    TEST_ASSERT_TRUE(mqttPasswordAction("--", false) == MqttPwAction::Store);
+    TEST_ASSERT_TRUE(mqttPasswordAction("-x", true) == MqttPwAction::Store);
+    TEST_ASSERT_TRUE(mqttPasswordAction(" ", false) == MqttPwAction::Store);
+}
+
+// =============================================================================
+//  mqttDiscoveryPayload — the Home Assistant discovery config
+// =============================================================================
+
+static const char DISCOVERY_TOPIC[] = "homeassistant/light/firelamp_aabbcc/config";
+
+void test_mqtt_discovery_is_valid_json_with_the_light_and_its_topics() {
+    char buf[MQTT_DISCOVERY_BYTES];
+    const int n = mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", "den/lamp", "abc1234");
+    TEST_ASSERT_GREATER_THAN(0, n);
+    TEST_ASSERT_EQUAL((int)strlen(buf), n);
+    JsonDocument doc;
+    TEST_ASSERT_TRUE(deserializeJson(doc, buf) == DeserializationError::Ok);
+    TEST_ASSERT_TRUE(doc["name"].isNull());
+    TEST_ASSERT_EQUAL_STRING("firelamp_aabbcc", doc["uniq_id"]);
+    TEST_ASSERT_EQUAL_STRING("den/lamp/state", doc["stat_t"]);
+    TEST_ASSERT_EQUAL_STRING("den/lamp/set", doc["cmd_t"]);
+    TEST_ASSERT_EQUAL_STRING("den/lamp/avail", doc["avty_t"]);
+    TEST_ASSERT_EQUAL_STRING("{{ value_json.state }}", doc["stat_val_tpl"]);
+    TEST_ASSERT_EQUAL_STRING("ON", doc["pl_on"]);
+    TEST_ASSERT_EQUAL_STRING("OFF", doc["pl_off"]);
+    TEST_ASSERT_EQUAL_STRING("den/lamp/state", doc["bri_stat_t"]);
+    TEST_ASSERT_EQUAL_STRING("{{ value_json.b }}", doc["bri_val_tpl"]);
+    TEST_ASSERT_EQUAL_STRING("den/lamp/set", doc["bri_cmd_t"]);
+    TEST_ASSERT_EQUAL_STRING("{\"b\":{{ value }}}", doc["bri_cmd_tpl"]);
+    TEST_ASSERT_EQUAL(BRIGHT_MAX, doc["bri_scl"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("firelamp_aabbcc", doc["dev"]["ids"][0]);
+    TEST_ASSERT_EQUAL_STRING("abc1234", doc["dev"]["sw"]);
+}
+
+// The effect goes both ways as the "fx" number firelamp/set and firelamp/state
+// already carry; Home Assistant translates through these two templates.
+void test_mqtt_discovery_offers_every_effect_by_name() {
+    char buf[MQTT_DISCOVERY_BYTES];
+    TEST_ASSERT_GREATER_THAN(0, mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", "firelamp", "abc1234"));
+    JsonDocument doc;
+    TEST_ASSERT_TRUE(deserializeJson(doc, buf) == DeserializationError::Ok);
+    TEST_ASSERT_EQUAL_STRING("firelamp/state", doc["fx_stat_t"]);
+    TEST_ASSERT_EQUAL_STRING("firelamp/set", doc["fx_cmd_t"]);
+    TEST_ASSERT_EQUAL(FX_COUNT, (int)doc["fx_list"].size());
+    TEST_ASSERT_EQUAL_STRING("Flames",    doc["fx_list"][FX_FIRE]);
+    TEST_ASSERT_EQUAL_STRING("Lava",      doc["fx_list"][FX_LAVA]);
+    TEST_ASSERT_EQUAL_STRING("Aurora",    doc["fx_list"][FX_AURORA]);
+    TEST_ASSERT_EQUAL_STRING("Fireflies", doc["fx_list"][FX_FIREFLIES]);
+    TEST_ASSERT_EQUAL_STRING("{{ ['Flames','Lava','Aurora','Fireflies'][value_json.fx] }}", doc["fx_val_tpl"]);
+    TEST_ASSERT_EQUAL_STRING("{\"fx\":{{ {'Flames':0,'Lava':1,'Aurora':2,'Fireflies':3}[value] }}}", doc["fx_cmd_tpl"]);
+    for (int i = 0; i < FX_COUNT; i++) {
+        const std::string name = MQTT_FX_NAMES[i];
+        TEST_ASSERT_EQUAL_STRING(name.c_str(), doc["fx_list"][i]);
+        TEST_ASSERT_TRUE_MESSAGE(name.find_first_of("'\"\\") == std::string::npos, "a name goes into JSON and Jinja literals unescaped");
+        const std::string entry = "'" + name + "':" + std::to_string(i);
+        TEST_ASSERT_NOT_NULL(strstr(doc["fx_cmd_tpl"].as<const char *>(), entry.c_str()));
+    }
+}
+
+// Two limits, and PubSubClient reports its own only through publish()'s return.
+void test_mqtt_discovery_fits_the_buffers() {
+    char buf[MQTT_DISCOVERY_BYTES];
+    const std::string longest(MQTT_TEXT_MAX, 'p');
+    // A 16-character version: the shipped one is a 7-character short SHA.
+    const int n = mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", longest.c_str(), "0123456789abcdef");
+    TEST_ASSERT_EQUAL(1084, n);
+    TEST_ASSERT_GREATER_OR_EQUAL(100, (int)sizeof(buf) - n);
+    TEST_ASSERT_GREATER_OR_EQUAL(256, (int)MQTT_BUFFER_BYTES - (int)mqttPublishBytes(strlen(DISCOVERY_TOPIC), (size_t)n));
+    TEST_ASSERT_EQUAL(683, mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", "firelamp", "abc1234"));
+}
+
+void test_mqtt_discovery_reports_a_buffer_that_is_too_small() {
+    char buf[MQTT_DISCOVERY_BYTES];
+    const int n = mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", "firelamp", "abc1234");
+    char exact[MQTT_DISCOVERY_BYTES];
+    TEST_ASSERT_EQUAL(-1, mqttDiscoveryPayload(exact, (size_t)n, "firelamp_aabbcc", "firelamp", "abc1234"));
+    TEST_ASSERT_EQUAL(n, mqttDiscoveryPayload(exact, (size_t)n + 1, "firelamp_aabbcc", "firelamp", "abc1234"));
+    TEST_ASSERT_EQUAL(-1, mqttDiscoveryPayload(exact, 0, "firelamp_aabbcc", "firelamp", "abc1234"));
+}
+
+// =============================================================================
 //  Entry point
 // =============================================================================
 
@@ -1922,5 +2101,19 @@ int main() {
     RUN_TEST(test_mqtt_number_from_text_matches_strtod);
     RUN_TEST(test_json_number_accepts_numbers_and_numeric_strings);
     RUN_TEST(test_json_number_ignores_null_bool_containers_and_bad_strings);
+    RUN_TEST(test_lamp_host_accepts_the_lamps_own_names_and_address);
+    RUN_TEST(test_lamp_host_accepts_port_80_and_no_other_port);
+    RUN_TEST(test_lamp_host_ignores_case);
+    RUN_TEST(test_lamp_host_accepts_one_trailing_dot);
+    RUN_TEST(test_lamp_host_refuses_lookalike_names);
+    RUN_TEST(test_lamp_host_accepts_only_the_lamps_current_address);
+    RUN_TEST(test_lamp_host_refuses_an_empty_or_missing_host);
+    RUN_TEST(test_mqtt_password_is_kept_only_while_the_broker_stays);
+    RUN_TEST(test_mqtt_password_typed_is_stored_and_dash_clears);
+    RUN_TEST(test_mqtt_discovery_is_valid_json_with_the_light_and_its_topics);
+    RUN_TEST(test_mqtt_discovery_offers_every_effect_by_name);
+    RUN_TEST(test_mqtt_discovery_fits_the_buffers);
+    RUN_TEST(test_mqtt_discovery_reports_a_buffer_that_is_too_small);
+
     return UNITY_END();
 }

@@ -185,11 +185,135 @@ def test_button_counts_match_config():
 
 def test_mqtt_discovery_onoff_matches_callback():
     src = (_ROOT / "src" / "mqtt.cpp").read_text(encoding="utf-8")
-    advertises_bare = r'\"pl_on\":\"ON\",\"pl_off\":\"OFF\"' in src
-    assert advertises_bare, "mqtt.cpp: discovery no longer advertises bare ON/OFF"
+    payload = _fn_body(_src("mqtt_state.h"), "inline int mqttDiscoveryPayload(")
+    advertises_bare = r'\"pl_on\":\"ON\",\"pl_off\":\"OFF\"' in payload
+    assert advertises_bare, "mqtt_state.h: discovery no longer advertises bare ON/OFF"
     assert 'memcmp(payload, "ON"' in src and 'memcmp(payload, "OFF"' in src, \
         "mqtt.cpp: discovery advertises bare ON/OFF but the callback cannot parse them"
-    assert 'value_json.state' in src, "mqtt.cpp: stat_val_tpl no longer yields the bare state"
+    assert 'value_json.state' in payload, "mqtt_state.h: stat_val_tpl no longer yields the bare state"
+    assert "mqttDiscoveryPayload(payload, sizeof(payload), uid, t, FIRMWARE_VERSION)" in src
+
+
+def test_mqtt_discovery_effects_use_the_fx_number_the_lamp_already_speaks():
+    # Home Assistant picks an effect by name; the lamp keeps one "fx" number in
+    # firelamp/set and firelamp/state. The two templates translate, so the state
+    # JSON and the callback need no effect name of their own.
+    payload = _fn_body(_src("mqtt_state.h"), "inline int mqttDiscoveryPayload(")
+    assert "[value_json.fx]" in payload and r'{\\\"fx\\\":{{ {%s}[value] }}}' in payload
+    mqtt = _src("mqtt.cpp")
+    assert r'\"fx\":%d' in _fn_body(mqtt, "void mqttPublishState()"), "firelamp/state must carry fx"
+    row = re.search(r'\{\s*"fx"\s*,[^}]*\}', _src("params.cpp")).group(0)
+    assert row.rstrip("} ").endswith("true"), "fx must stay settable through firelamp/set (autoJson)"
+    ui_names = re.findall(r"<button class=\"tbtn fxbtn[^>]*data-fx=(\d)>([^<]+)<", _HTML)
+    fw_names = re.findall(r'"([^"]+)"', re.search(r"MQTT_FX_NAMES\[\] = \{([^}]*)\}", _src("mqtt_state.h")).group(1))
+    assert [n for _, n in sorted(ui_names)] == fw_names, "HA effect names differ from the web UI's buttons"
+
+
+def test_mqtt_discovery_buffers_come_from_config_and_a_refused_publish_is_logged():
+    # PubSubClient drops a packet larger than its buffer and says so only through
+    # publish()'s return value; the sizes themselves are checked by the native
+    # test test_mqtt_discovery_fits_the_buffers.
+    mqtt = _src("mqtt.cpp")
+    assert "mqttClient.setBufferSize(MQTT_BUFFER_BYTES);" in mqtt
+    disc = _fn_body(mqtt, "static void publishDiscovery()")
+    assert "char payload[MQTT_DISCOVERY_BYTES];" in disc
+    assert "if (!mqttClient.publish(topic, payload, true))" in disc
+    assert _define("MQTT_BUFFER_BYTES") > _define("MQTT_DISCOVERY_BYTES")
+
+
+# ===========================================================================
+# DNS rebinding. A page on the attacker's own name, re-pointed at the lamp's
+# address, is same-origin: it can send X-Requested-With and read the answers.
+# Only the Host header gives it away, so every guard must look at it.
+# ===========================================================================
+
+def test_state_changing_requests_check_the_host_header():
+    handlers = _src("handlers.cpp")
+    guard = _fn_body(handlers, "bool isWebRequest()")
+    assert 'server.header("X-Requested-With") != "firelamp"' in guard
+    assert "return requireLampHost();" in guard
+    host = _fn_body(handlers, "bool hostIsLamp()")
+    assert "isLampHost(host.c_str(), MDNS_NAME, WiFi.localIP().toString().c_str()," in host
+    assert "server.hostHeader()" in host
+    assert "server.send(403" in _fn_body(handlers, "bool requireLampHost()")
+    # The route that matters most: an upload is not a handler that can call isWebRequest().
+    flash = _src("flash.cpp")
+    start = flash[flash.index("UPLOAD_FILE_START"):flash.index("UPLOAD_FILE_WRITE")]
+    assert 's_flashAuth = (server.header("X-Requested-With") == "firelamp") && hostIsLamp();' in start
+
+
+def test_readable_endpoints_with_something_to_hide_check_the_host_header():
+    # No CSRF header on these (the page and a browser tab read them plainly), but
+    # a rebound page must not: broker and username, addresses, crash backtraces.
+    handlers = _src("handlers.cpp")
+    for sig, src in (("static void handleGetMqtt()", _src("mqtt.cpp")),
+                     ("static void handleInfo()", handlers),
+                     ("static void handleLog()", handlers)):
+        body = _fn_body(src, sig)
+        assert body.index("if (!requireLampHost()) return;") < body.index("server.send"), sig
+
+
+def test_setmqtt_does_not_send_the_saved_password_to_a_new_broker():
+    save = _fn_body(_src("mqtt.cpp"), "static void handleSetMqtt()")
+    assert "mqttPasswordAction(pw.c_str(), ip != mqIp || pt != mqPt)" in save
+    assert 'if      (pwAction == MqttPwAction::Clear) p.remove("p");' in save
+    assert 'else if (pwAction == MqttPwAction::Store) p.putString("p", pw);' in save
+    assert save.count('p.putString("p"') == 1 and save.count('p.remove("p")') == 1
+    # decided before initMqtt() reloads mqIp/mqPt from what was just written
+    assert save.index("mqttPasswordAction(") < save.index("initMqtt();")
+
+
+# ===========================================================================
+# GitHub fetches: every TLS client gets the trust store and the handshake bound,
+# and a failed fetch logs the TLS layer's reason, not only HTTPClient's -1.
+# ===========================================================================
+
+def test_every_github_connection_bounds_its_tls_handshake():
+    ota = _src("ota.cpp")
+    prep = _fn_body(ota, "static void prepareTls(WiFiClientSecure &client)")
+    assert "client.setCACertBundle(x509_crt_bundle_start);" in prep
+    assert "client.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);" in prep
+    assert ota.count("setCACertBundle(") == 1, "a TLS client set up outside prepareTls() has the core's 120 s handshake"
+    assert ota.count("WiFiClientSecure client;") + ota.count("WiFiClientSecure dlClient;") == 3
+    assert "prepareTls(client);" in _fn_body(ota, "static bool resolveReleaseAssets(")
+    assert "prepareTls(client);" in _fn_body(ota, "static int openAsset(")
+    # seconds, and no longer than one request may take
+    assert re.search(r"#define\s+TLS_HANDSHAKE_TIMEOUT_S\s+\(HTTP_TIMEOUT_MS / 1000\)", _src("config.h"))
+
+
+def test_a_failed_github_fetch_logs_the_tls_error():
+    ota = _src("ota.cpp")
+    log = _fn_body(ota, "logFetchFailure(const char *what, int code, WiFiClientSecure &client)")
+    assert "client.lastError(tls, sizeof(tls))" in log
+    assert ota.count("logFetchFailure(") == 5, "definition + release API, version.json, both firmware GETs"
+    for fn in ("static bool resolveReleaseAssets(", "static bool fetchVersionJson("):
+        body = _fn_body(ota, fn)
+        assert body.index("logFetchFailure(") < body.index("http.end()"), "lastError() is read from the live client"
+
+
+# ===========================================================================
+# Core dump summary in /log: only on the boot after a crash, and erased once
+# read, so one old crash is not reported as the cause of every later one.
+# ===========================================================================
+
+def test_crash_dump_is_reported_once_and_before_the_led_tasks():
+    boot = _src("boot.cpp")
+    rep = _fn_body(boot, "void reportCrashDump()")
+    assert rep.index("if (!resetWasCrash()) return;") < rep.index("esp_core_dump_get_summary(")
+    assert rep.index("esp_core_dump_get_summary(") < rep.index("esp_core_dump_image_erase()")
+    assert "CRASH_BT_FRAMES" in rep
+    was = _fn_body(boot, "static bool resetWasCrash()")
+    for reason in ("ESP_RST_PANIC", "ESP_RST_INT_WDT", "ESP_RST_TASK_WDT", "ESP_RST_WDT"):
+        assert reason in was
+    assert "if (!resetWasCrash()) return;" in _fn_body(boot, "void safeBootCheck()")
+    setup = _fn_body(_src("main.cpp"), "void setup()")
+    # after the blank (a latched bright frame goes dark first), before any LED
+    # task exists (the erase stops both cores for its flash operations)
+    report = setup.index("reportCrashDump();")
+    assert setup.index("FastLED.clear(true);") < report < setup.index("xTaskCreatePinnedToCore")
+    # one LOG_BUF_WIDTH line holds the prefix and " 0x%08lx" per frame
+    width = int(re.search(r"#define\s+LOG_BUF_WIDTH\s+(\d+)", _src("globals.h")).group(1))
+    assert len("[ERROR] 1234567ms crash backtrace (corrupted):") + 11 * _define("CRASH_BT_FRAMES") < width
 
 
 # ===========================================================================

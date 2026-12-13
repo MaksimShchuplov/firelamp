@@ -55,8 +55,8 @@ void initMqtt() {
     p.end();
 
     if (mqIp.length() > 0) {
-        // HA discovery config (~700 B) exceeds PubSubClient's 256 B default buffer.
-        mqttClient.setBufferSize(1024);
+        // The HA discovery config is far above PubSubClient's 256 B default buffer.
+        mqttClient.setBufferSize(MQTT_BUFFER_BYTES);
         // Bounds only the CONNACK wait once TCP is up (PubSubClient default is
         // 15 s). The TCP connect itself is bounded separately in serviceMqtt()
         // via the explicit-timeout WiFiClient::connect overload.
@@ -136,34 +136,19 @@ static void publishDiscovery() {
     // discovery payload published to the Home Assistant broker.
     String te = jsonEscape(mqT);
     const char *t = te.c_str();
-    char payload[1024];
-    int n = snprintf(payload, sizeof(payload),
-        // name:null = entity named after the device only. HA ≥ 2023.8 prepends
-        // dev.name to a non-null entity name, giving "Fire Lamp Fire Lamp".
-        "{\"name\":null,\"uniq_id\":\"%s\","
-        "\"stat_t\":\"%s/state\",\"cmd_t\":\"%s/set\","
-        "\"avty_t\":\"%s/avail\","
-        "\"stat_val_tpl\":\"{{ value_json.state }}\","
-        // pl_on/pl_off are used in BOTH directions by HA's default light schema:
-        // published to cmd_t, and string-compared against the templated state
-        // payload. They must therefore match what stat_val_tpl yields (ON/OFF),
-        // or the entity never leaves "unknown".
-        "\"pl_on\":\"ON\",\"pl_off\":\"OFF\","
-        "\"bri_stat_t\":\"%s/state\",\"bri_val_tpl\":\"{{ value_json.b }}\","
-        "\"bri_cmd_t\":\"%s/set\",\"bri_cmd_tpl\":\"{\\\"b\\\":{{ value }}}\",\"bri_scl\":100,"
-        "\"dev\":{\"ids\":[\"%s\"],\"name\":\"Fire Lamp\",\"mdl\":\"FireLamp ESP32-S3\","
-        "\"sw\":\"" FIRMWARE_VERSION "\"}}",
-        uid, t, t, t, t, t, uid);
+    char payload[MQTT_DISCOVERY_BYTES];
+    const int n = mqttDiscoveryPayload(payload, sizeof(payload), uid, t, FIRMWARE_VERSION);
     // Currently unreachable — handleSetMqtt strips " and \ so jsonEscape cannot
-    // expand the 64-char prefix, capping this at ~707 B. Kept because that is an
-    // implicit coupling between the sanitiser and this buffer: publishing
-    // truncated JSON to a retained discovery topic would break the HA entity
-    // silently, and snprintf already computed the length.
-    if (n < 0 || n >= (int)sizeof(payload)) {
+    // expand the MQTT_TEXT_MAX-char prefix. Kept because that is an implicit
+    // coupling between the sanitiser and this buffer.
+    if (n < 0) {
         LOG_WARN("MQTT discovery payload too long for topic prefix — not published");
         return;
     }
-    mqttClient.publish(topic, payload, true);
+    // PubSubClient's own limit is separate from the buffer above and is
+    // reported only here; without the entity HA shows nothing at all.
+    if (!mqttClient.publish(topic, payload, true))
+        LOG_WARN("MQTT discovery not published (%d B payload, %d B packet buffer)", n, MQTT_BUFFER_BYTES);
 }
 
 void serviceMqtt() {
@@ -224,14 +209,14 @@ static void handleSetMqtt() {
     if (pt <= 0 || pt > 65535) pt = 1883;
 
     // Clamp strings to sane lengths to avoid NVS exhaustion
-    if (ip.length() > 64) ip = ip.substring(0, 64);
-    if (u.length()  > 64) u  = u.substring(0, 64);
-    if (pw.length() > 64) pw = pw.substring(0, 64);
-    if (t.length()  > 64) t  = t.substring(0, 64);
+    if (ip.length() > MQTT_TEXT_MAX) ip = ip.substring(0, MQTT_TEXT_MAX);
+    if (u.length()  > MQTT_TEXT_MAX) u  = u.substring(0, MQTT_TEXT_MAX);
+    if (pw.length() > MQTT_TEXT_MAX) pw = pw.substring(0, MQTT_TEXT_MAX);
+    if (t.length()  > MQTT_TEXT_MAX) t  = t.substring(0, MQTT_TEXT_MAX);
 
     // Reject characters that would break MQTT topic syntax or JSON embedding.
     // MQTT wildcards (#, +) produce illegal topics; " and \ break the discovery
-    // payload (jsonEscape doubles \, which can truncate the 1024-byte payload buffer in publishDiscovery()).
+    // payload (jsonEscape doubles \, which can overflow the payload buffer in publishDiscovery()).
     for (int i = (int)t.length() - 1; i >= 0; i--) {
         char c = t[i];
         if (c == '#' || c == '+' || c == '"' || c == '\\' || (uint8_t)c < 0x21 || (uint8_t)c > 0x7E)
@@ -247,8 +232,10 @@ static void handleSetMqtt() {
     p.putString("ip", ip);
     p.putInt("pt", pt);
     p.putString("u", u);
-    if (pw == "-")        p.remove("p");          // "-" is the explicit "clear password" sentinel
-    else if (pw.length() > 0) p.putString("p", pw);
+    // Compared with what the lamp connects to now (mqIp/mqPt mirror NVS).
+    const MqttPwAction pwAction = mqttPasswordAction(pw.c_str(), ip != mqIp || pt != mqPt);
+    if      (pwAction == MqttPwAction::Clear) p.remove("p");
+    else if (pwAction == MqttPwAction::Store) p.putString("p", pw);
     p.putString("t", t);
     p.end();
 
@@ -273,6 +260,9 @@ static void handleSetMqtt() {
 }
 
 static void handleGetMqtt() {
+    // No CSRF header (the page reads it with a plain fetch), but not for a
+    // rebound page: it names the broker and the username.
+    if (!requireLampHost()) return;
     // Read from in-memory module state — always consistent with the running config.
     // Password is write-only: return only whether it's set, not the value.
     // ip/u/t are <=64 raw; jsonEscape can double each, so 512 covers the worst case.

@@ -111,6 +111,7 @@ static void handleXxx() {
 
 CSRF exceptions (read-only, no outbound requests): `/`, `GET /flash` (the form; `POST` checks), `/state`, `/info`, `/log`, `/getpresets`, `/getmqtt`, `/manifest.json`, `/icon.png`, `/app.css`, `/app.js`.
 `/debug` keeps the guard — it exposes SSID, heap stats, and all tuning params.
+The guard (`isWebRequest()`) also requires the `Host` header to be `firelamp.local`, `firelamp` or the lamp's IP (DNS rebinding); `/info`, `/log`, `/getmqtt` check the Host alone (`requireLampHost()`), the `/flash` upload checks both.
 
 ## Code style
 
@@ -149,6 +150,6 @@ All state-mutating endpoints require `X-Requested-With: firelamp` header (CSRF).
 | `GET /loadpreset` | `slot=0..7` | load preset |
 | `GET /deletepreset` | `slot=0..7` | clear slot |
 | `GET /resetwifi` | — | clear credentials + reboot |
-| `POST /setmqtt`, `GET /getmqtt` | `ip,pt,u,p,t` | MQTT broker config; password never returned |
+| `POST /setmqtt`, `GET /getmqtt` | `ip,pt,u,p,t` | MQTT broker config; password never returned, and dropped when `ip` or `pt` changes without a new one |
 | `GET /debug` | — | heap, params, stack and frame timing (CSRF required) |
-| `GET /log`, `/manifest.json`, `/icon.png`, `/app.css`, `/app.js`, `/flash` | — | no CSRF; `POST /flash` checks the header |
+| `GET /log`, `/manifest.json`, `/icon.png`, `/app.css`, `/app.js`, `/flash` | — | no CSRF; `POST /flash` checks the header and the Host |

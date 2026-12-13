@@ -9,15 +9,42 @@
 #include "mqtt.h"
 #include "params.h"
 
-// Rejects requests without our custom header — blocks cross-origin CSRF attempts.
-// Browser CORS pre-flight fails for cross-origin requests that set custom headers,
-// so any request that reaches this check with the header set came from our own page.
+// The AP address counts only while the AP is up. The lamp's own server is
+// stopped while WiFiManager's portal runs, so nothing is known to be served
+// there; it is accepted so that a route that ever is does not lock anyone out
+// (an address literal cannot be a rebound name).
+bool hostIsLamp() {
+    const String host = server.hostHeader();
+    const bool apUp = (WiFi.getMode() & WIFI_MODE_AP) != 0;
+    if (isLampHost(host.c_str(), MDNS_NAME, WiFi.localIP().toString().c_str(),
+                   apUp ? WiFi.softAPIP().toString().c_str() : ""))
+        return true;
+    // Once per boot: the name that was refused is what the owner needs when a
+    // router name (firelamp.lan) stops working, and a hostile page must not be
+    // able to push everything else out of the 30-line log.
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        LOG_WARN("refused a request for Host \"%.64s\" — only %s.local, %s and the lamp's IP are served",
+                 host.c_str(), MDNS_NAME, MDNS_NAME);
+    }
+    return false;
+}
+
+bool requireLampHost() {
+    if (hostIsLamp()) return true;
+    server.send(403, "text/plain", "Forbidden: open the lamp as http://" MDNS_NAME ".local or by its IP address");
+    return false;
+}
+
+// See net_helpers.h: the header stops cross-site pages, the Host check stops
+// DNS rebinding.
 bool isWebRequest() {
     if (server.header("X-Requested-With") != "firelamp") {
         server.send(403, "text/plain", "Forbidden");
         return false;
     }
-    return true;
+    return requireLampHost();
 }
 
 bool parseIntArg(const char *name, int lo, int hi, int &out) {
@@ -165,6 +192,7 @@ static const char *resetReasonName() {
 }
 
 static void handleInfo() {
+    if (!requireLampHost()) return;
     char j[512];
     String ip = WiFi.localIP().toString();
     uint32_t watermark = ledTaskHandle ? uxTaskGetStackHighWaterMark(ledTaskHandle) : 0;
@@ -244,6 +272,7 @@ static String htmlEscape(const char *s) {
 }
 
 static void handleLog() {
+    if (!requireLampHost()) return;
     static char snap[LOG_BUF_LINES][LOG_BUF_WIDTH];
     int  snapHead;
     portENTER_CRITICAL(&logMux);

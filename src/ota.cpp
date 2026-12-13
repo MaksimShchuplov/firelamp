@@ -8,6 +8,31 @@
 #include "net_helpers.h"
 #include "certs.h"
 
+// Trust store and handshake bound for every GitHub connection. The core's
+// default lets a stalled handshake hold the calling task for 120 s per
+// connection, and a check can open five; the loop task serves the web UI, MQTT
+// pings and the NVS flush in between.
+static void prepareTls(WiFiClientSecure &client) {
+    client.setCACertBundle(x509_crt_bundle_start);
+    client.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
+}
+
+// HTTPClient reports every failed connect as -1, whatever the reason. The TLS
+// layer keeps the real one: this is what tells "certificate not trusted" (the
+// day GitHub's chain leaves the frozen bundle in certs.h) from a timeout.
+// lastError() is the last connect's result: an mbedTLS code (below -1), -1 for
+// a refused TCP connect or a handshake cut off by the bound above, the socket
+// number (positive) after a connect that worked, 0 when DNS failed first.
+// Call before http.end(). Not inlined: two line buffers stay off the fetch path.
+static void __attribute__((noinline)) logFetchFailure(const char *what, int code, WiFiClientSecure &client) {
+    char tls[96] = "";
+    const int err = code < 0 ? client.lastError(tls, sizeof(tls)) : 0;
+    if (err < -1)       LOG_WARN("%s: HTTP %d, TLS -0x%04x %s", what, code, (unsigned)-err, tls);
+    else if (err == -1) LOG_WARN("%s: HTTP %d, no TCP connection or TLS handshake over %d s", what, code, TLS_HANDSHAKE_TIMEOUT_S);
+    else if (code < 0)  LOG_WARN("%s: HTTP %d (%s), no TLS error", what, code, HTTPClient::errorToString(code).c_str());
+    else                LOG_WARN("%s returned HTTP %d", what, code);
+}
+
 // GitHub's /releases/download/<tag>/<file> endpoint, which VERSION_URL and
 // FIRMWARE_URL redirect through, took 10.5-11 s to answer its redirect in
 // Nov 2026 and returned 504 for about one request in five; the old 8 s timeout
@@ -19,14 +44,14 @@ static bool resolveReleaseAssets(String &verUrl, String &fwUrl) {
     String body;
     {
         WiFiClientSecure client;
-        client.setCACertBundle(x509_crt_bundle_start);
+        prepareTls(client);
         HTTPClient http;
         http.setTimeout(HTTP_TIMEOUT_MS);
         if (!http.begin(client, RELEASE_API_URL)) return false;
         http.addHeader("Accept", "application/vnd.github+json");
         int code = http.GET();
         if (code != 200) {
-            LOG_WARN("release API returned HTTP %d", code);
+            logFetchFailure("release API", code, client);
             http.end(); return false;
         }
         body = http.getString();
@@ -63,7 +88,7 @@ static_assert(OTA_DOWNLOAD_TIMEOUT_MS <= UINT16_MAX, "OTA_DOWNLOAD_TIMEOUT_MS mu
 // redirect to the file instead of returning its metadata; the direct fallback
 // URLs ignore it.
 static int openAsset(HTTPClient &http, WiFiClientSecure &client, const String &url, uint32_t timeoutMs) {
-    client.setCACertBundle(x509_crt_bundle_start);
+    prepareTls(client);
     http.setTimeout(timeoutMs);
     http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
     if (!http.begin(client, url)) return HTTPC_ERROR_CONNECTION_REFUSED;
@@ -78,7 +103,7 @@ static bool fetchVersionJson(const String &url, String &ver, String &md5, uint32
         HTTPClient http;
         int code = openAsset(http, client, url, HTTP_TIMEOUT_MS);
         if (code != 200) {
-            LOG_WARN("version fetch returned HTTP %d", code);
+            logFetchFailure("version fetch", code, client);
             http.end(); return false;
         }
         body = http.getString();
@@ -197,14 +222,14 @@ static void handleUpdate() {
         // An API asset URL refused (rate limit) after the lookup succeeded. The
         // md5 is re-read from the direct version.json so it describes the same
         // release snapshot as the direct firmware.bin, not the API's.
-        LOG_WARN("OTA firmware asset: HTTP %d — retrying via the direct URLs", code);
+        logFetchFailure("OTA firmware asset (retrying via the direct URLs)", code, dlClient);
         http.end();
         dlClient.stop();   // end() keeps a keep-alive socket open, and it is api.github.com's
         if (fetchVersionJson(VERSION_URL, ver, md5, buildN) && isValidMd5(md5))
             code = openAsset(http, dlClient, FIRMWARE_URL, OTA_DOWNLOAD_TIMEOUT_MS);
     }
     if (code != 200) {
-        LOG_ERROR("OTA firmware fetch: HTTP %d", code);
+        logFetchFailure("OTA firmware fetch", code, dlClient);
         http.end();
         isUpdating.store(false, std::memory_order_relaxed);
         return;

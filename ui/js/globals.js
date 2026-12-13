@@ -3,6 +3,7 @@ const THEME_COUNT = 4;
 let pollFails = 0;
 let lastSliderInput = 0;
 let mqttPwSaved = false;
+let mqttBrokerEdited = false;
 function $(id) { return document.getElementById(id); }
 function csrfFetch(url, opts) {
   return fetch(url, {...opts, headers: {'X-Requested-With': 'firelamp', ...opts?.headers}});

@@ -31,3 +31,36 @@ inline void truncateUtf8(String &s, int maxChars) {
     }
     s = s.substring(0, bytePos);
 }
+
+// DNS-rebinding guard. A page on attacker.example can point that name at the
+// lamp's address: the browser then treats its requests as same-origin, so the
+// X-Requested-With header proves nothing, but the Host header still carries the
+// attacker's name. Only the lamp's own names pass: mdnsName, mdnsName.local and
+// the address literals it currently has (a rebound name is never an address
+// literal). No suffix match: "firelamp.xyz" can be registered by anyone.
+// ":80" and one trailing dot (the FQDN form) are tolerated; any other port, an
+// IPv6 literal or an empty Host is refused. An empty or 0.0.0.0 candidate
+// address (interface down) matches nothing.
+[[nodiscard]] inline bool isLampHost(const char *host, const char *mdnsName, const char *staIp, const char *apIp) {
+    if (!host) return false;
+    size_t n = 0;
+    while (host[n]) n++;
+    if (n >= 3 && host[n - 3] == ':' && host[n - 2] == '8' && host[n - 1] == '0') n -= 3;
+    if (n > 0 && host[n - 1] == '.') n--;
+    if (n == 0) return false;
+    auto lower = [](char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; };
+    // Host[0..n) equals a + b, ignoring ASCII case.
+    auto same = [&](const char *a, const char *b) {
+        size_t i = 0;
+        for (const char *part : {a, b})
+            for (; part && *part; part++, i++)
+                if (i >= n || lower(host[i]) != lower(*part)) return false;
+        return i == n;
+    };
+    auto usable = [](const char *ip) {
+        return ip && *ip && !(ip[0] == '0' && ip[1] == '.' && ip[2] == '0' && ip[3] == '.'
+                              && ip[4] == '0' && ip[5] == '.' && ip[6] == '0' && ip[7] == '\0');
+    };
+    if (mdnsName && *mdnsName && (same(mdnsName, "") || same(mdnsName, ".local"))) return true;
+    return (usable(staIp) && same(staIp, "")) || (usable(apIp) && same(apIp, ""));
+}

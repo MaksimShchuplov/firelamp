@@ -248,6 +248,85 @@ describe('MQTT form (mqtt.js)', () => {
     assert.equal(ui.el('mqp').placeholder, 'Saved (enter to replace, - to clear)');
   });
 
+  const SAVED_HINT = 'Saved (enter to replace, - to clear)';
+  const NEW_BROKER_HINT = 'New broker: re-enter password';
+  async function bootWithSavedPassword(opts) {
+    const ui = await boot(opts);
+    await ui.advance(500);
+    // pt as a string: a real input stringifies what loadMqtt() assigns, the stub keeps the number.
+    await ui.respond(ui.last('/getmqtt'), { ip: '10.0.0.7', pt: '1884', u: 'hass', p_set: true, t: 'den/lamp' });
+    return ui;
+  }
+  function typeInto(ui, id, value) {
+    ui.el(id).value = value;
+    ui.el(id).dispatch('input');
+  }
+
+  test('editing the broker address replaces the saved-password hint, and undoing the edit restores it', async () => {
+    const ui = await bootWithSavedPassword();
+    assert.equal(ui.el('mqp').placeholder, SAVED_HINT);
+    typeInto(ui, 'mqip', '10.0.0.8');
+    assert.equal(ui.el('mqp').placeholder, NEW_BROKER_HINT, 'the lamp will drop the password on this save');
+    assert.equal(ui.el('mqp').getAttribute('aria-label'), NEW_BROKER_HINT);
+    typeInto(ui, 'mqip', ' 10.0.0.7 ');
+    assert.equal(ui.el('mqp').placeholder, SAVED_HINT, 'same broker again (the field is sent trimmed)');
+  });
+
+  test('editing the broker port replaces the saved-password hint; the same port written differently does not', async () => {
+    const ui = await bootWithSavedPassword();
+    typeInto(ui, 'mqpt', '01884');
+    assert.equal(ui.el('mqp').placeholder, SAVED_HINT, 'the lamp reads 01884 as 1884');
+    typeInto(ui, 'mqpt', '1885');
+    assert.equal(ui.el('mqp').placeholder, NEW_BROKER_HINT);
+    typeInto(ui, 'mqpt', '');
+    assert.equal(ui.el('mqp').placeholder, NEW_BROKER_HINT, 'an empty port is stored as 1883, not 1884');
+  });
+
+  test('editing only the username or the topic keeps the saved-password hint', async () => {
+    const ui = await bootWithSavedPassword();
+    typeInto(ui, 'mqu', 'other');
+    typeInto(ui, 'mqt', 'attic/lamp');
+    assert.equal(ui.el('mqp').placeholder, SAVED_HINT);
+  });
+
+  test('the new-broker hint is in Russian for a Russian user and follows a language switch', async () => {
+    const ui = await bootWithSavedPassword({ lang: 'ru' });
+    typeInto(ui, 'mqip', '10.0.0.8');
+    assert.equal(ui.el('mqp').placeholder, 'Новый брокер: введите пароль заново');
+    ui.el('len').click();
+    assert.equal(ui.el('mqp').placeholder, NEW_BROKER_HINT);
+  });
+
+  test('with no stored password an edited broker keeps the "optional" hint', async () => {
+    const ui = await bootLoadedMqtt();
+    typeInto(ui, 'mqip', '10.0.0.8');
+    assert.equal(ui.el('mqp').placeholder, 'Password (optional)');
+  });
+
+  test('after saving to a new broker the form shows what the lamp kept: no saved password', async () => {
+    const ui = await bootWithSavedPassword();
+    typeInto(ui, 'mqip', '10.0.0.8');
+    const call = await saveMqtt(ui);
+    assert.match(call.opts.body, /(^|&)p=(&|$)/, 'precondition: the password field was left empty');
+    await ui.respond(call, { ok: true });
+    await ui.respond(ui.last('/getmqtt'), { ip: '10.0.0.8', pt: 1884, u: 'hass', p_set: false, t: 'den/lamp' });
+    assert.equal(ui.el('mqp').placeholder, 'Password (optional)');
+    typeInto(ui, 'mqip', '10.0.0.8');
+    assert.equal(ui.el('mqp').placeholder, 'Password (optional)');
+  });
+
+  test('after a save that kept the broker, the reloaded form is the new baseline for the hint', async () => {
+    const ui = await bootWithSavedPassword();
+    typeInto(ui, 'mqip', '10.0.0.8');
+    ui.el('mqp').value = 'secret';
+    const call = await saveMqtt(ui);
+    await ui.respond(call, { ok: true });
+    await ui.respond(ui.last('/getmqtt'), { ip: '10.0.0.8', pt: 1884, u: 'hass', p_set: true, t: 'den/lamp' });
+    assert.equal(ui.el('mqp').placeholder, SAVED_HINT, '10.0.0.8 is the stored broker now');
+    typeInto(ui, 'mqip', '10.0.0.7');
+    assert.equal(ui.el('mqp').placeholder, NEW_BROKER_HINT);
+  });
+
   test('with no stored password the password field keeps its "optional" hint', async () => {
     const ui = await boot();
     assert.equal(ui.el('mqp').placeholder, 'Password (optional)', 'precondition: hint from index.html');

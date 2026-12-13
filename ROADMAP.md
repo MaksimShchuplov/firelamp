@@ -194,7 +194,9 @@ as the router is back.
 ### LAN threat model
 No endpoint is authenticated: anyone on the LAN can reach `/resetwifi`,
 `/setmqtt`, `/update` and `/flash`. The CSRF header stops
-cross-origin browser attacks only. This is the accepted design for a home lamp
+cross-origin browser attacks, and the Host allow-list (`isLampHost()`) stops
+DNS rebinding, where a web page becomes same-origin with the lamp; neither
+stops a client on the LAN. This is the accepted design for a home lamp
 on a trusted network; recorded so it is a decision, not an oversight.
 
 The WiFiManager portal is open (no AP password) and its `/u` accepts firmware

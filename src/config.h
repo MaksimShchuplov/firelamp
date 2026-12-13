@@ -218,6 +218,8 @@
 #define WIFI_RETRY_MS           15000
 #define WIFI_PORTAL_FALLBACK_MS 600000  // this long without a link reopens the portal: the recovery route for stale credentials
 #define HTTP_TIMEOUT_MS         15000   // per-request timeout for the release lookup and version.json (firmware stream: OTA_DOWNLOAD_TIMEOUT_MS); the fallback URLs' redirect alone took ~11 s in Nov 2026
+#define CRASH_BT_FRAMES         12      // backtrace addresses of a core dump shown in /log (the dump holds up to 16); 12 fit one LOG_BUF_WIDTH line
+#define TLS_HANDSHAKE_TIMEOUT_S  (HTTP_TIMEOUT_MS / 1000)   // per GitHub connection; the core's default is 120 s. A handshake that takes longer fails the fetch
 #define MDNS_NAME               "firelamp"   // → http://firelamp.local
 #define NVS_COMMIT_DELAY_MS     2500    // defer NVS writes to spare flash endurance
 #define NVS_WRITE_MAX_RETRIES   5       // consecutive flush failures before giving up until next change
@@ -236,6 +238,9 @@
 #define MQTT_CONNECT_TIMEOUT_MS 1500    // TCP connect bound (explicit overload — core-version units do not matter)
 #define MQTT_RECONNECT_MIN_MS   5000    // back-off base: the first attempt is immediate, and the waits after failures are 2x, 4x, ... this, up to MAX
 #define MQTT_RECONNECT_MAX_MS   60000   // exponential back-off ceiling while the broker stays down
+#define MQTT_TEXT_MAX           64      // longest broker address, username, password and topic prefix /setmqtt stores
+#define MQTT_DISCOVERY_BYTES    1280    // discovery payload buffer: 1075 B with a 64-character prefix and a 7-character version, 683 B with "firelamp" (test_mqtt_discovery_fits_the_buffers)
+#define MQTT_BUFFER_BYTES       1536    // PubSubClient's packet buffer; the discovery publish is the largest packet and needs payload + topic + 7
 
 // ---- Fire algorithm tuning constants (magic numbers extracted) -------------
 #define SPARK_MIN_VARIANCE      40      // random range width for spark heat: [SPARK_INTENSITY-SPARK_MIN_VARIANCE .. SPARK_INTENSITY-1] (random8 excludes its upper bound)

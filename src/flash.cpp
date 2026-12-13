@@ -71,10 +71,12 @@ static void handleFlashUpload() {
         // Before the header check: the core reads the body of a refused
         // request just the same, so it can hang just the same.
         shortenUploadKeepalive();
-        // s_flashAuth is the header check only. Update errors are left in
+        // s_flashAuth is the header and Host check only. Update errors are left in
         // Update.hasError() so handleFlashDone() can report the real text; clearing
         // the auth flag here used to turn every write/begin failure into a 403.
-        s_flashAuth = (server.header("X-Requested-With") == "firelamp");
+        // The Host half matters most here: through DNS rebinding a web page
+        // could otherwise flash its own image (see isLampHost(), text_utils.h).
+        s_flashAuth = (server.header("X-Requested-With") == "firelamp") && hostIsLamp();
         if (s_flashAuth && !Update.begin(UPDATE_SIZE_UNKNOWN))
             LOG_ERROR("Flash: Update.begin: %s", Update.errorString());
     } else if (up.status == UPLOAD_FILE_WRITE) {

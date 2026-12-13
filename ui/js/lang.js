@@ -67,7 +67,7 @@ const TEXT = {
   mt11: ['Presets', 'Пресеты'],
   md11: ['Up to 8 parameter sets. Tap + to save. Tap a filled slot to load. Long-press to save or delete.', 'До 8 наборов параметров. Нажмите + чтобы сохранить. Нажмите на заполненный слот чтобы загрузить. Удерживайте чтобы сохранить в слот или удалить.'],
   mt13: ['MQTT Server', 'MQTT Сервер'],
-  md13: ['Connect to Smart Home broker (e.g. Home Assistant). Lamp publishes to [Base Topic]/state and listens to [Base Topic]/set', 'Подключение к брокеру умного дома (например, Home Assistant). Лампа публикует статус в топик [Base Topic]/state и слушает [Base Topic]/set'],
+  md13: ['Connect to Smart Home broker (e.g. Home Assistant). Lamp publishes to [Base Topic]/state and listens to [Base Topic]/set. Changing the broker address or port drops the saved password: enter it again.', 'Подключение к брокеру умного дома (например, Home Assistant). Лампа публикует статус в топик [Base Topic]/state и слушает [Base Topic]/set. При смене адреса или порта брокера сохранённый пароль удаляется: введите его заново.'],
   mqsave: ['Save MQTT', 'Сохранить MQTT'],
 };
 const PHRASES = {
@@ -87,8 +87,13 @@ function labelMqttFields() {
   labelField('mqip', tr('Broker IP (e.g. 192.168.1.10)', 'IP брокера (например, 192.168.1.10)'));
   labelField('mqpt', tr('Port (1883)', 'Порт (1883)'));
   labelField('mqu', tr('Username (optional)', 'Имя пользователя (необязательно)'));
+  // The lamp drops the saved password when the broker address or port changes,
+  // so "Saved" would promise something a Save is about to undo.
+  const savedHint = mqttBrokerEdited
+    ? tr('New broker: re-enter password', 'Новый брокер: введите пароль заново')
+    : tr('Saved (enter to replace, - to clear)', 'Сохранён (введите для замены, - для удаления)');
   labelField('mqp', mqttPwSaved
-    ? tr('Saved (enter to replace, - to clear)', 'Сохранён (введите для замены, - для удаления)')
+    ? savedHint
     : tr('Password (optional)', 'Пароль (необязательно)'));
   labelField('mqt', tr('Base Topic (e.g. firelamp)', 'Базовый топик (например, firelamp)'));
 }

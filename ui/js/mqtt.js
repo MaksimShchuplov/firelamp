@@ -1,5 +1,20 @@
 let mqttLoaded = false;
 let mqttLoading = false;
+// The broker the lamp has stored, as last loaded. A save that changes its address
+// or port makes the lamp drop the saved password (it would otherwise be sent to
+// the new host), so the password hint has to say so while the user is typing.
+let mqttStoredBroker = null;
+function mqttPortOf(text) {
+  const n = parseInt(text, 10);
+  return n > 0 && n <= 65535 ? n : 1883;
+}
+function noteMqttBrokerEdit() {
+  const edited = mqttStoredBroker !== null
+    && ($('mqip').value.trim() !== mqttStoredBroker.ip || mqttPortOf($('mqpt').value) !== mqttStoredBroker.pt);
+  if (edited === mqttBrokerEdited) return;
+  mqttBrokerEdited = edited;
+  labelMqttFields();
+}
 async function saveMqtt() {
   const field = key => $(`mq${key}`).value.trim();
   // Not trimmed: a broker password may start or end with a space.
@@ -52,6 +67,8 @@ async function loadMqtt() {
     if (x.u) $('mqu').value = x.u;
     // Password is write-only on the server; show a placeholder when one is saved.
     mqttPwSaved = !!x.p_set;
+    mqttStoredBroker = {ip: x.ip || '', pt: mqttPortOf(x.pt)};
+    mqttBrokerEdited = false;
     labelMqttFields();
     if (x.t) $('mqt').value = x.t;
     mqttLoaded = true;
@@ -67,6 +84,8 @@ async function loadMqtt() {
   }
 }
 $('mqsave').onclick = saveMqtt;
+$('mqip').addEventListener('input', noteMqttBrokerEdit);
+$('mqpt').addEventListener('input', noteMqttBrokerEdit);
 // Save stays locked until the stored settings have loaded once: saving from an
 // empty form would overwrite the broker, user and port with blanks.
 $('mqsave').disabled = true;

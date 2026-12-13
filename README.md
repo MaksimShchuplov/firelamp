@@ -112,7 +112,9 @@ All parameters persist to flash automatically.
 
 Configure a broker in the settings modal (gear icon → MQTT tab).
 
-**Home Assistant discovers the lamp automatically** — on connect the lamp publishes a retained [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) config, and a "Fire Lamp" light entity appears in Settings → Devices with on/off and brightness. No YAML required.
+**Home Assistant discovers the lamp automatically** — on connect the lamp publishes a retained [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) config, and a "Fire Lamp" light entity appears in Settings → Devices with on/off, brightness and an effect list (Flames, Lava, Aurora, Fireflies). No YAML required.
+
+If you change the broker address or port, enter the password again: the lamp drops the saved one rather than send it to a new host.
 
 The lamp subscribes to **`<prefix>/set`** and publishes to **`<prefix>/state`** after every change.
 
@@ -145,6 +147,11 @@ mqtt:
       payload_on: "ON"
       payload_off: "OFF"
       state_value_template: "{{ value_json.state }}"
+      effect_list: ["Flames", "Lava", "Aurora", "Fireflies"]
+      effect_state_topic: "firelamp/state"
+      effect_command_topic: "firelamp/set"
+      effect_value_template: "{{ ['Flames','Lava','Aurora','Fireflies'][value_json.fx] }}"
+      effect_command_template: "{\"fx\": {{ {'Flames':0,'Lava':1,'Aurora':2,'Fireflies':3}[value] }} }"
 ```
 
 ---
