@@ -20,7 +20,8 @@
  * A skipped equivalent is still checked for staleness: its proof is about the
  * code its find-string names, so a refactor that removes that code must update it.
  *
- * Run with:  node test/ui_mutants.js [--only <area|id-substring>] [--suite <glob>] [--verbose]
+ * Run with:  node test/ui_mutants.js [--only <area|id-substring>] [--suite <glob>] [--full] [--verbose]
+ *            (area test files first, whole suite only if the mutant survives them; --full skips the first pass)
  *            (exit 1 if any mutant survives or is stale)
  */
 const { spawn } = require('node:child_process');
@@ -202,7 +203,21 @@ function sourceHas(m) {
 
 let SUITE = 'test/ui/*.test.js';
 
-function runSuite(m) {
+// Cheap first pass: the test files of the area a mutant belongs to. A mutant that
+// survives them is rerun against the whole suite, so verdicts do not change.
+const FILE_AREA = {
+  'js/poll.js': ['state', 'core'], 'js/state.js': ['state', 'sliders-globals'],
+  'js/sliders.js': ['sliders-globals', 'state'], 'js/ota.js': ['ota'],
+  'js/presets.js': ['presets'], 'js/lang.js': ['lang-mqtt', 'sheet-desc'],
+  'js/mqtt.js': ['lang-mqtt'], 'js/ui.js': ['core', 'sheet-desc'], 'js/globals.js': ['core'],
+};
+
+function areaFiles(m) {
+  const names = m.area && fs.existsSync(path.join(ROOT, 'test/ui', `${m.area}.test.js`)) ? [m.area] : (FILE_AREA[m.file] || []);
+  return names.map(n => `test/ui/${n}.test.js`);
+}
+
+function runSuite(m, suite = SUITE) {
   return new Promise(resolve => {
     const env = Object.assign({}, process.env);
     if (m) env.UI_MUTATION = JSON.stringify(m); else delete env.UI_MUTATION;
@@ -212,7 +227,7 @@ function runSuite(m) {
     // explicitly: the default reporter for a non-TTY changed to 'spec' on the CI
     // runner's newer Node, the baseline then looked red, and a missing '# fail'
     // line would have counted every mutant as survived.
-    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', SUITE], { cwd: ROOT, env });
+    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...[].concat(suite)], { cwd: ROOT, env });
     let out = '';
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });
@@ -224,6 +239,7 @@ async function main() {
   const args = process.argv.slice(2);
   const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
   const verbose = args.includes('--verbose');
+  const fullOnly = args.includes('--full');
   if (args.includes('--suite')) SUITE = args[args.indexOf('--suite') + 1];
 
   // Baseline: the suite must be green on unmutated code, or every "kill" below
@@ -251,11 +267,19 @@ async function main() {
       if (i >= live.length) return;
       const m = live[i];
       if (!sourceHas(m)) { results[i] = { m, status: 'STALE', note: `find-string no longer in ui/${m.file}` }; continue; }
-      const out = await runSuite(m);
-      if (/UI_MUTATION #\d+/.test(out)) { results[i] = { m, status: 'STALE', note: 'harness rejected the mutation' }; continue; }
-      const tally = out.match(/^# fail (\d+)/m);
-      if (!tally) { results[i] = { m, status: 'STALE', note: 'no TAP summary in the test output — runner/reporter mismatch' }; continue; }
-      const failed = tally[1] | 0;
+      // Killed if either run fails; STALE and a missing summary are judged on the run that produced them.
+      const judge = o => {
+        if (/UI_MUTATION #\d+/.test(o)) return { stale: 'harness rejected the mutation' };
+        const tally = o.match(/^# fail (\d+)/m);
+        if (!tally) return { stale: 'no TAP summary in the test output — runner/reporter mismatch' };
+        return { failed: tally[1] | 0 };
+      };
+      const first = areaFiles(m);
+      let out = first.length && !fullOnly ? await runSuite(m, first) : null;
+      let v = out && judge(out);
+      if (!v || (!v.stale && v.failed === 0)) { out = await runSuite(m); v = judge(out); }
+      if (v.stale) { results[i] = { m, status: 'STALE', note: v.stale }; continue; }
+      const failed = v.failed;
       const names = [...out.matchAll(/^\s*not ok \d+ - (.+)$/gm)].map(x => x[1])
         .filter(n => !/\.test\.js$/.test(n) && !/^(poll lifecycle|sliders|OTA|preset|shipped)/.test(n));
       results[i] = failed > 0 ? { m, status: 'killed', note: names.slice(0, 2).join('; ') } : { m, status: 'SURVIVED', note: m.why };

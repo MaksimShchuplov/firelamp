@@ -146,11 +146,11 @@ Each step is one file. Read only that file.
 make test                            # all suites: C++ (Unity), UI JS (node:test), Python (pytest)
 make lint                            # eslint (ui/js as one classic-script scope, ES2020; tests as node) + ruff
 make sanitize                        # the C++ tests again under ASan/UBSan (also in CI)
-make mutants                         # re-introduce every fixed UI bug + hunted regressions; each must fail the suite (~2.5 min, also in CI)
+make mutants                         # re-introduce every fixed UI bug + hunted regressions; each must fail the suite (~30 s locally, also in CI)
 node --check ui/js/<changed>.js      # syntax check any edited JS (it ships as one gzipped bundle)
 ```
 
-No hardware needed — everything is native (the C++ tests build against the ArduinoJson PlatformIO fetches: run `pio pkg install -e esp32s3` once in a fresh clone). `make test` takes ~4 s; `make mutants` ~2–3 min locally (~1.5–3 min in CI). If a change
+No hardware needed — everything is native (the C++ tests build against the ArduinoJson PlatformIO fetches: run `pio pkg install -e esp32s3` once in a fresh clone). `make test` takes ~4 s; `make mutants` ~30 s locally (~1.5–3 min in CI). If a change
 touches a header-only helper tested natively (`text_utils.h`, `ota_utils.h`, `mqtt_state.h`, `json_number.h`, `fire_math.h`,
 `effect_math.h`, `lava_math.h`, `aurora_math.h`, `firefly_math.h`, `frame_stats.h`), update the test in the same commit.
 `test/native/test_main.cpp` includes the shipped headers and calls their functions; no firmware formula is mirrored there; the one copy left is FastLED 3.9.4's `nblend` (`nblendChannel`), to update if FastLED is upgraded.

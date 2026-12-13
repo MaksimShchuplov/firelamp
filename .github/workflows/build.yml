@@ -83,7 +83,26 @@ jobs:
       - name: Build Firmware
         run: pio run -e esp32s3
 
+      # Tests above run on every push. A release is cut only when something the
+      # firmware build reads changed since the last published build-* tag (not
+      # since github.event.before: a pending run replaced by a newer push, or a
+      # failed one, would otherwise leave its changes unreleased). No tag, an
+      # unreachable tag or a manual run publishes.
+      - name: Decide whether to release
+        id: changes
+        run: |
+          PREV_TAG=$(git tag --list 'build-*' | sort -r | sed -n '1p')
+          RELEASE=true
+          if [ "${{ github.event_name }}" = "push" ] && [ -n "$PREV_TAG" ] && git cat-file -e "${PREV_TAG}^{commit}" 2>/dev/null; then
+            if git diff --quiet "$PREV_TAG" HEAD -- src ui platformio.ini 'partitions*.csv' build_page.py get_version.py; then
+              RELEASE=false
+            fi
+          fi
+          echo "release=${RELEASE} (previous tag: ${PREV_TAG:-none})"
+          echo "release=${RELEASE}" >> "$GITHUB_OUTPUT"
+
       - name: Generate version.json and changelog
+        if: steps.changes.outputs.release == 'true'
         run: |
           GIT_SHA=$(git rev-parse --short HEAD)
           BUILD_STAMP=$(date -u +"%Y%m%d-%H%M%S")
@@ -118,6 +137,7 @@ jobs:
           cat changelog.txt
 
       - name: Publish versioned release
+        if: steps.changes.outputs.release == 'true'
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd  # v1
         with:
           artifacts: ".pio/build/esp32s3/firmware.bin,version.json"
@@ -130,6 +150,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Update latest release pointer
+        if: steps.changes.outputs.release == 'true'
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd  # v1
         with:
           artifacts: ".pio/build/esp32s3/firmware.bin,version.json"
