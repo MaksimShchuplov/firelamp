@@ -212,7 +212,7 @@
 
 // ---- Network ---------------------------------------------------------------
 #define WIFI_PORTAL_SSID        "FireLamp-Setup"
-#define WIFI_PORTAL_TIMEOUT_S   120     // portal auto-closes; fire still runs
+#define WIFI_PORTAL_TIMEOUT_S   120     // portal closes this long after its last page load; fire runs throughout
 #define WIFI_CONNECT_TIMEOUT_S  10      // per boot join attempt
 #define WIFI_CONNECT_RETRIES    2       // boot join attempts (≈22 s in all) before the late-join loop takes over
 #define WIFI_RETRY_MS           15000

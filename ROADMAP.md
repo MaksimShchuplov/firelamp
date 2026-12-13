@@ -107,7 +107,7 @@ Naming them is safe but belongs in a commit that already touches convection.
 ### Host-side tests for the C++ glue
 **Trigger: the next regression in `params.cpp` or `presets.cpp`.**
 
-The UI half is done (`test/test/ui/*.test.js`, mutation-checked). On the C++
+The UI half is done (`test/ui/*.test.js`, mutation-checked). On the C++
 side `applyJsonParams()` needs an ArduinoJson shim to run natively, and
 `presets.cpp` key construction is untested.
 

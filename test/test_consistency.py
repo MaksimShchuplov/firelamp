@@ -349,9 +349,10 @@ def test_json_params_accept_floats_like_brightness():
     # HA renders input_number states as "60.0"; ArduinoJson stores that as a float,
     # and is<int>() is false for it, so every registry param silently ignored it.
     params_h = _src("params.h")
-    assert "is<int>() || doc[p.key].is<float>()" in params_h
+    assert "v.is<int>() || v.is<float>()" in _fn_body(_src("json_number.h"), "bool jsonNumber(")
     # as<int>() of 1e10 is 0, which would clamp to the minimum instead of the maximum
-    assert "as<float>()" in params_h
+    assert "as<float>()" in _src("json_number.h")
+    assert "jsonNumber(doc[p.key], f)" in params_h
 
 
 def test_boot_brightness_state_is_initialised_consistently():
@@ -448,8 +449,21 @@ def test_boot_does_not_claim_a_bootloader_rollback_it_does_not_have():
 
 def test_mqtt_brightness_is_clamped_as_float():
     mqtt = _src("mqtt.cpp")
-    assert 'mqttClampBright(doc["b"].as<float>())' in mqtt
+    assert 'mqttClampBright(bVal)' in mqtt
     assert '(int)doc["b"]' not in mqtt
+    # the value comes from jsonNumber() as a float (as<float>), never as<int>()
+    helper = _fn_body(_src("json_number.h"), "bool jsonNumber(")
+    assert "as<float>()" in helper and "as<int>()" not in helper
+
+
+def test_mqtt_numbers_go_through_one_shared_helper():
+    mqtt, params_h = _src("mqtt.cpp"), _src("params.h")
+    assert 'jsonNumber(doc["b"], bVal)' in mqtt
+    assert "jsonNumber(doc[p.key], f)" in params_h
+    assert "mqttNumberFromText(" in _fn_body(_src("json_number.h"), "bool jsonNumber(")
+    assert '#include "json_number.h"' in params_h
+    for src in (mqtt, params_h):
+        assert 'doc["b"].is<int>()' not in src and "doc[p.key].is<int>()" not in src
 
 
 def test_format_state_comment_lists_the_keys_it_sends():

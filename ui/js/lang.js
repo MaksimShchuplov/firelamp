@@ -61,7 +61,7 @@ const TEXT = {
   mt9: ['Blend', 'Плавность'],
   md9: ['Temporal blend per frame. 0 = frozen glow, 255 = sharp flicker. Sweet spot 30–80.', 'Временное сглаживание кадров. 0 = застывшее свечение, 255 = резкое мерцание. Оптимальный диапазон 30–80.'],
   mt10: ['Color Theme', 'Тема цвета'],
-  md10: ['Color palette: Fire (red/orange/white), Ember (deep dark red), Plasma (purple/magenta/white), Ice (blue/cyan/white).', 'Цветовая палитра пламени: Огонь (красно-оранжевый), Тление (тёмно-красный), Плазма (пурпурный), Лёд (синий).'],
+  md10: ['Color theme for every effect. Flames: Fire (red/orange/white), Ember (deep dark red), Plasma (purple/magenta/white), Ice (blue/cyan/white). Aurora, lava and fireflies have their own palette per theme.', 'Цветовая тема для всех эффектов. Пламя: Огонь (красный/оранжевый/белый), Тление (тёмно-красный), Плазма (пурпурный/малиновый/белый), Лёд (синий/голубой/белый). У северного сияния, лавы и светлячков своя палитра для каждой темы.'],
   mt14: ['Effect', 'Эффект'],
   md14: ['Flames simulates fire. Lava lamp: wax blobs slowly rise, merge and sink. Aurora: northern-light curtains drift around the lamp under faint stars. Fireflies: glowing points wander around the lamp and softly flash. The theme sets the colours. These effects use brightness and theme; the flame sliders are hidden.', 'Пламя — симуляция огня. Лава-лампа — капли воска медленно всплывают, сливаются и опускаются. Сияние — занавеси северного сияния плывут вокруг лампы под звёздами. Светлячки — огоньки летают вокруг лампы и мягко вспыхивают. Цвет задаёт тема. В этих эффектах работают яркость и тема, ползунки пламени скрыты.'],
   mt11: ['Presets', 'Пресеты'],

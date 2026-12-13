@@ -77,10 +77,11 @@ void initMqtt() {
             else if (length == 3 && !memcmp(payload, "OFF", 3)) doc["state"] = "OFF";
             else if (deserializeJson(doc, payload, length))     return;
 
-            // Numeric only: {"b":null} or a string b would otherwise be treated
-            // as b=0 and switch the lamp off. Floats are accepted — automations
-            // send 50.5 — and truncate in mqttClampBright().
-            bool hadB     = doc["b"].is<int>() || doc["b"].is<float>();
+            // A number or a numeric string ("50") counts; {"b":null}, a bool or a
+            // non-numeric string is ignored, not taken as b=0 (which would switch
+            // the lamp off). Floats truncate in mqttClampBright().
+            float bVal    = 0;
+            bool hadB     = jsonNumber(doc["b"], bVal);
             bool hadState = doc.containsKey("state");
 
             // Brightness is the registry's autoJson=false parameter: it goes
@@ -89,7 +90,7 @@ void initMqtt() {
             MqttBrightDelta bd = mqttResolveBright(
                 hadB, hadState,
                 hadState ? (const char *)doc["state"] : nullptr,
-                hadB ? mqttClampBright(doc["b"].as<float>()) : 0,
+                hadB ? mqttClampBright(bVal) : 0,
                 (uint8_t)uiBright.load(std::memory_order_relaxed), lastOnBright);
             lastOnBright = bd.last_b;
             if (bd.bright >= 0) setBright(bd.bright);

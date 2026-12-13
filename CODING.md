@@ -11,7 +11,7 @@ These rules exist so AI-assisted edits stay scoped: touch one file, load one fil
 | Slider param range | `config.h` only (`*_MIN`/`*_MAX`) — single source for HTTP, MQTT, NVS clamp |
 | Param registry (key/NVS key/range/default/side-effect) | `params.cpp` (+ `params.h` for `ParamDesc` / `applyJsonParams`) |
 | New shared variable | `globals.h` only |
-| Fire physics / palette | `fire.cpp` only |
+| Fire physics / palette | `fire.cpp` (+ `fire_math.h` for the palette/convection/cooling math the tests run) |
 | Lava-lamp effect | `lava_math.h` (math + `lavaRender()`, what the tests run); `lava.cpp` is only state, clock and blend |
 | Aurora effect | `aurora_math.h` (math + `auroraRender()`); `aurora.cpp` likewise |
 | Fireflies effect | `firefly_math.h` (math + `flyRender()`); `fireflies.cpp` likewise |
@@ -150,9 +150,10 @@ make mutants                         # re-introduce every fixed UI bug + hunted 
 node --check ui/js/<changed>.js      # syntax check any edited JS (it ships as one gzipped bundle)
 ```
 
-No hardware needed — everything is native and takes <5 s total. If a change
-touches a header-only helper (`text_utils.h`, `ota_utils.h`, `mqtt_state.h`) or a
-formula mirrored in `test/native/test_main.cpp`, update the test in the same commit.
+No hardware needed — everything is native (the C++ tests build against the ArduinoJson PlatformIO fetches: run `pio pkg install -e esp32s3` once in a fresh clone). `make test` takes ~4 s; `make mutants` ~2–3 min locally (~1.5–3 min in CI). If a change
+touches a header-only helper tested natively (`text_utils.h`, `ota_utils.h`, `mqtt_state.h`, `json_number.h`, `fire_math.h`,
+`effect_math.h`, `lava_math.h`, `aurora_math.h`, `firefly_math.h`, `frame_stats.h`), update the test in the same commit.
+`test/native/test_main.cpp` includes the shipped headers and calls their functions; no firmware formula is mirrored there; the one copy left is FastLED 3.9.4's `nblend` (`nblendChannel`), to update if FastLED is upgraded.
 
 `test/ui/*.test.js` run the REAL `ui/js` scripts (in `JS_FILES` order, plus
 once as the gzipped bundle that ships) against a virtual clock and a hand-driven
@@ -165,3 +166,7 @@ adversarial hunt produced; a new behaviour must not let any of them survive.
 mirrors (index.html slider attrs, state.js clamps, sliders.js bindSlider bounds, lang.js
 SLIDER_DESC buckets, presets.js import keys vs params.cpp). If it fails after your edit, you
 changed one side of a mirrored value — fix the other side, don't weaken the test.
+
+The same file also pins firmware source text for invariants that cannot run natively (cross-core, OTA, boot rollback, MQTT, WiFi portal, `/flash`) (statement lists of ShowTask, `StripPort` and the LEDTask loop, literal strings). A deliberate refactor of that code updates those pins in the same commit; the mirrored-value checks above must not be weakened.
+
+`test/ui_mutants.js` and `ui_mutants_hunt.json` find their mutation by a string in the UI source. When the pinned line changes the mutant goes STALE and fails CI: re-target it, never delete it to get green.

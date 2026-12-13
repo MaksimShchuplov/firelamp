@@ -9,7 +9,7 @@
 
 ## Why this is more interesting than blinking LEDs
 
-**Dual-core real-time with formal memory safety.** Fire physics run on Core 0 at ~40 FPS. HTTP, MQTT, and NVS writes run on Core 1. All shared state uses `std::atomic<T>` with explicit memory ordering (`seq_cst` on the palette flip, `acquire/release` on NVS dirty flags, `relaxed` where staleness is acceptable). Not "it works on this chip" — formally race-free across compiler versions.
+**Dual-core real-time with formal memory safety.** Rendering runs on Core 0: lava, aurora and fireflies at ~40 FPS (the strip's limit), the fire at ~37–38 FPS (estimated: render + show + the 1 ms tick; `/debug` has the measured `fps`). HTTP, MQTT, and NVS writes run on Core 1. All shared state uses `std::atomic<T>` with explicit memory ordering (`seq_cst` on the palette flip, `acquire/release` on NVS dirty flags, `relaxed` where staleness is acceptable). Not "it works on this chip" — formally race-free across compiler versions.
 
 **Firmware CD pipeline.** Every push to `main` compiles the firmware, runs the test suite, generates `version.json` (git SHA + MD5 + build number), and publishes a tagged GitHub Release. The ESP polls the latest release on boot, compares build numbers, and flashes in-place — the same blue/green pattern you'd use in a cloud deployment, implemented in 4 KB of flash.
 
@@ -25,7 +25,7 @@
 
 - Realistic fire simulation — stochastic per-pixel cooling, upward convection, wind gusts, temporal blending
 - Four effects: a fire simulation, a lava lamp (wax blobs that rise, merge and sink), an aurora (northern-light curtains under faint stars) and fireflies (glowing points that wander and flash)
-- Four color themes: Fire, Ember, Plasma, Ice — applied to both effects
+- Four color themes: Fire, Ember, Plasma, Ice — applied to all four effects
 - Responsive web UI served directly from the ESP32 — no CDN, no internet required
 - **Home-screen app** — installable on iOS and Android home screen (web app manifest); an offline banner appears when the lamp stops answering
 - **MQTT** — pub/sub compatible with Home Assistant and any MQTT broker

@@ -4,7 +4,9 @@
 #define BUILD_N 42
 
 #include <unity.h>
+#include <cfloat>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 
 #include "arduino_stub.h"
@@ -12,6 +14,7 @@
 #include "../../src/text_utils.h"
 #include "../../src/config.h"
 #include "../../src/mqtt_state.h"
+#include "../../src/json_number.h"
 #include "../../src/frame_stats.h"
 #include "../../src/fire_math.h"
 #include "../../src/effect_math.h"
@@ -521,6 +524,110 @@ void test_mqtt_huge_b_is_full_brightness_not_off() {
     MqttBrightDelta d = mqttResolveBright(true, false, nullptr, mqttClampBright(1e10f), 70, 70);
     TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, d.bright);
     TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, d.last_b);
+}
+
+void test_mqtt_number_from_text_accepts_decimal_numbers() {
+    const char *ok[] = {"50", " 60.0 ", "-5", "+7", "1e2", ".5", "5.", "\t12\n", "1E+1", "007"};
+    const float want[] = {50.f, 60.f, -5.f, 7.f, 100.f, .5f, 5.f, 12.f, 10.f, 7.f};
+    for (size_t i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) {
+        float f = -999.f;
+        TEST_ASSERT_TRUE_MESSAGE(mqttNumberFromText(ok[i], f), ok[i]);
+        TEST_ASSERT_EQUAL_FLOAT(want[i], f);
+    }
+    float f = 0;
+    TEST_ASSERT_TRUE(mqttNumberFromText("1e10", f));
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, mqttClampBright(f));
+    TEST_ASSERT_TRUE(mqttNumberFromText("-5", f));
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MIN, mqttClampBright(f));
+}
+
+void test_mqtt_number_from_text_rejects_everything_else() {
+    const char *bad[] = {"", "   ", "abc", "50abc", "50 %", "0x32", "nan", "NaN", "inf", "-inf",
+                         "infinity", "e5", "1e", "1e+", ".", "+", "-", "--5",
+                         "5 5", "1,5", "1e5.0"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        float f = 42.f;
+        TEST_ASSERT_FALSE_MESSAGE(mqttNumberFromText(bad[i], f), bad[i]);
+        TEST_ASSERT_EQUAL_FLOAT(42.f, f);
+    }
+    float f = 42.f;
+    TEST_ASSERT_FALSE(mqttNumberFromText(nullptr, f));
+}
+
+void test_mqtt_number_from_text_has_no_length_cap_and_saturates_above_float() {
+    std::string longOk = "50." + std::string(100, '0');
+    float f = 0;
+    TEST_ASSERT_TRUE(mqttNumberFromText(longOk.c_str(), f));
+    TEST_ASSERT_EQUAL_FLOAT(50.f, f);
+    TEST_ASSERT_TRUE(mqttNumberFromText("1e39", f));
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, mqttClampBright(f));
+    TEST_ASSERT_TRUE(mqttNumberFromText("-1e39", f));
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MIN, mqttClampBright(f));
+    // Beyond double range too: the JSON number 1e999 gives full brightness as well.
+    TEST_ASSERT_TRUE(mqttNumberFromText("1e999", f));
+    TEST_ASSERT_EQUAL_FLOAT(FLT_MAX, f);
+    TEST_ASSERT_TRUE(mqttNumberFromText("-1e999", f));
+    TEST_ASSERT_EQUAL_FLOAT(-FLT_MAX, f);
+    TEST_ASSERT_TRUE(mqttNumberFromText("1e-99999", f));
+    TEST_ASSERT_EQUAL_FLOAT(0.f, f);
+    TEST_ASSERT_TRUE(mqttNumberFromText("0e999999999", f));
+    TEST_ASSERT_EQUAL_FLOAT(0.f, f);
+}
+
+// The hand conversion against strtod() on random decimal text: the same
+// brightness after the clamp always, and the same value to float precision
+// wherever a parameter can land.
+void test_mqtt_number_from_text_matches_strtod() {
+    uint32_t seed = 12345;
+    auto rnd = [&seed](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    for (int i = 0; i < 200000; i++) {
+        std::string t;
+        if (rnd(4) == 0) t += rnd(2) ? '-' : '+';
+        const uint32_t intDigits = rnd(6), fracDigits = rnd(4) == 0 ? 0 : rnd(25);
+        for (uint32_t k = 0; k < intDigits; k++) t += char('0' + rnd(10));
+        if (fracDigits || !intDigits) { t += '.'; for (uint32_t k = 0; k < fracDigits + !intDigits; k++) t += char('0' + rnd(10)); }
+        if (rnd(3) == 0) { t += rnd(2) ? 'e' : 'E'; if (rnd(2)) t += rnd(2) ? '-' : '+'; t += std::to_string(rnd(45)); }
+        float f = 0;
+        TEST_ASSERT_TRUE_MESSAGE(mqttNumberFromText(t.c_str(), f), t.c_str());
+        const double d = strtod(t.c_str(), nullptr);
+        const float  ref = d > FLT_MAX ? FLT_MAX : d < -FLT_MAX ? -FLT_MAX : (float)d;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(mqttClampBright(ref), mqttClampBright(f), t.c_str());
+        if (fabs(d) <= 1000) TEST_ASSERT_FLOAT_WITHIN_MESSAGE(1e-4f, ref, f, t.c_str());
+    }
+}
+
+// jsonNumber() on real ArduinoJson: what a firelamp/set value is taken for.
+static bool jsonNum(const char *json, float &out) {
+    JsonDocument doc;
+    TEST_ASSERT_TRUE(!deserializeJson(doc, json));
+    return jsonNumber(doc["b"], out);
+}
+
+void test_json_number_accepts_numbers_and_numeric_strings() {
+    struct { const char *json; float want; } ok[] = {
+        {"{\"b\":50}", 50.f}, {"{\"b\":60.0}", 60.f}, {"{\"b\":\"50\"}", 50.f},
+        {"{\"b\":\"60.0\"}", 60.f}, {"{\"b\":\" 7 \"}", 7.f}, {"{\"b\":-5}", -5.f}};
+    for (auto &c : ok) {
+        float f = -999.f;
+        TEST_ASSERT_TRUE_MESSAGE(jsonNum(c.json, f), c.json);
+        TEST_ASSERT_EQUAL_FLOAT(c.want, f);
+    }
+    float f = 0;
+    TEST_ASSERT_TRUE(jsonNum("{\"b\":1e10}", f));
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, mqttClampBright(f));
+    TEST_ASSERT_TRUE(jsonNum("{\"b\":\"1e10\"}", f));
+    TEST_ASSERT_EQUAL_INT(BRIGHT_MAX, mqttClampBright(f));
+}
+
+void test_json_number_ignores_null_bool_containers_and_bad_strings() {
+    const char *bad[] = {"{\"b\":null}", "{\"b\":true}", "{\"b\":false}", "{}", "{\"b\":[]}",
+                         "{\"b\":{}}", "{\"b\":[5]}", "{\"b\":\"abc\"}", "{\"b\":\"\"}",
+                         "{\"b\":\"50abc\"}", "{\"b\":\"nan\"}", "{\"b\":\"5\\u0000abc\"}"};
+    for (auto *j : bad) {
+        float f = 42.f;
+        TEST_ASSERT_FALSE_MESSAGE(jsonNum(j, f), j);
+        TEST_ASSERT_EQUAL_FLOAT(42.f, f);
+    }
 }
 
 void test_mqtt_b_clamps_low_and_truncates() {
@@ -1809,5 +1916,11 @@ int main() {
     RUN_TEST(test_lava_blob_phases_stay_wrapped_and_motion_stays_continuous);
     RUN_TEST(test_boot_brightness_scale_matches_applied_raw_for_every_saved_brightness);
     RUN_TEST(test_fly_flash_is_always_shorter_than_its_cycle);
+    RUN_TEST(test_mqtt_number_from_text_accepts_decimal_numbers);
+    RUN_TEST(test_mqtt_number_from_text_rejects_everything_else);
+    RUN_TEST(test_mqtt_number_from_text_has_no_length_cap_and_saturates_above_float);
+    RUN_TEST(test_mqtt_number_from_text_matches_strtod);
+    RUN_TEST(test_json_number_accepts_numbers_and_numeric_strings);
+    RUN_TEST(test_json_number_ignores_null_bool_containers_and_bad_strings);
     return UNITY_END();
 }
