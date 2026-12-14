@@ -331,3 +331,13 @@
 // coolMax[] is refreshed on this period from Core 1 so per-row cooling caps
 // vary over time rather than staying frozen at the values set on last param change.
 #define COOLING_RECALC_INTERVAL_MS  5000
+// The fire's random8() is a 16-bit LCG. Until Dec 2026 Core 1's recalcCooling()
+// drew its 40 values from it every 5 s, which knocked the fire's sequence along
+// at an unpredictable point. Without that, a model of the fire (real math, exact
+// FastLED random8) came out ~2 % brighter, leaned more to one side of the tube,
+// and with perfectly even 26 ms frames repeated itself every ~111 s. Core 0 now
+// discards the same number of draws at a hardware-random cell on the same
+// period; in the model that matched the old statistics. Changing either value
+// changes how the fire looks.
+#define FIRE_RNG_STIR_MS            5000
+#define FIRE_RNG_STIR_DRAWS         40

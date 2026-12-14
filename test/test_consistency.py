@@ -242,6 +242,20 @@ def test_state_changing_requests_check_the_host_header():
     assert 's_flashAuth = (server.header("X-Requested-With") == "firelamp") && hostIsLamp();' in start
 
 
+def test_the_fire_random_sequence_is_still_stirred_on_core_0():
+    # A model of the fire showed that without these extra draws the fire is
+    # brighter, leans to one side and can repeat itself (config.h FIRE_RNG_STIR_MS).
+    src = (_ROOT / "src" / "fire.cpp").read_text(encoding="utf-8")
+    body = src[src.index("void fireEffect()"):]
+    body = body[:body.index("// 2. Upward convection")]
+    assert "esp_random() % (uint32_t)(ROWS * COLUMNS)" in body
+    assert "FIRE_RNG_STIR_MS" in body and "FIRE_RNG_STIR_DRAWS" in body
+    loop = body[body.index("// 1. Cooling"):]
+    assert loop.index("y * COLUMNS + x == stirAt") < loop.index("random8(cmax)")
+    assert "#define FIRE_RNG_STIR_MS            5000" in _CONFIG
+    assert "#define FIRE_RNG_STIR_DRAWS         40" in _CONFIG
+
+
 def test_the_page_opened_by_another_name_redirects_to_the_lamp_ip():
     # Under a router name (firelamp.lan) every change would get 403 while the
     # page looked fine; the redirect sends the browser where requests work.

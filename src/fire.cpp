@@ -185,13 +185,25 @@ void fireEffect() {
         return;
     }
 
+    // See FIRE_RNG_STIR_MS (config.h): this restores how the fire's random
+    // sequence was disturbed before recalcCooling() left random8().
+    static uint32_t lastStir = 0;
+    int stirAt = -1;
+    if (millis() - lastStir > FIRE_RNG_STIR_MS) {
+        stirAt = (int)(esp_random() % (uint32_t)(ROWS * COLUMNS));
+        lastStir = millis();
+    }
+
     // 1. Cooling — snapshot atomic array once with relaxed order to avoid 40 seq_cst loads (memw on LX7) in the inner loop
     uint8_t coolSnap[ROWS];
     for (int y = 0; y < ROWS; y++) coolSnap[y] = coolMax[y].load(std::memory_order_relaxed);
     for (int y = 0; y < ROWS; y++) {
         const uint8_t cmax = coolSnap[y];
-        for (int x = 0; x < COLUMNS; x++)
+        for (int x = 0; x < COLUMNS; x++) {
+            if (y * COLUMNS + x == stirAt)
+                for (int k = 0; k < FIRE_RNG_STIR_DRAWS; k++) (void)random8();
             heat[y][x] = qsub8(heat[y][x], random8(cmax));
+        }
     }
 
     // 2. Upward convection with wind
