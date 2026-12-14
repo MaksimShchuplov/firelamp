@@ -204,10 +204,14 @@ static void handleInfo() {
     char j[512];
     String ip = WiFi.localIP().toString();
     uint32_t watermark = ledTaskHandle ? uxTaskGetStackHighWaterMark(ledTaskHandle) : 0;
+    const uint32_t fps10 = fpsTenths(framePeriodUs.load(std::memory_order_relaxed));
     snprintf(j, sizeof(j),
              "{\"flash_mb\":%u,\"free_heap\":%u,\"min_heap\":%u,"
              "\"rssi_dbm\":%d,\"uptime_s\":%lu,\"ip\":\"%s\","
              "\"led_stack_free\":%lu,\"reset\":\"%s\",\"crashes\":%lu,"
+             // Frame timing here too: /debug needs the CSRF header, which a phone
+             // browser cannot send, and these are the numbers the owner checks.
+             "\"fx\":%u,\"fps\":%lu.%lu,\"frame_us\":%lu,\"render_us\":%lu,\"show_us\":%lu,"
              // build_n: a rebuild of the same commit keeps the version, so the
              // UI needs it to tell the new image from the old one after an OTA.
              "\"version\":\"" FIRMWARE_VERSION "\",\"build_n\":%lu,\"build\":\"" __DATE__ " " __TIME__ "\"}",
@@ -218,7 +222,13 @@ static void handleInfo() {
              (unsigned long)(millis() / 1000),
              ip.c_str(),
              (unsigned long)watermark,
-             resetReasonName(), (unsigned long)bootCrashCount, (unsigned long)BUILD_N);
+             resetReasonName(), (unsigned long)bootCrashCount,
+             (unsigned)uiFx.load(std::memory_order_relaxed),
+             (unsigned long)(fps10 / 10), (unsigned long)(fps10 % 10),
+             (unsigned long)framePeriodUs.load(std::memory_order_relaxed),
+             (unsigned long)frameRenderUs.load(std::memory_order_relaxed),
+             (unsigned long)frameShowUs.load(std::memory_order_relaxed),
+             (unsigned long)BUILD_N);
     server.send(200, "application/json", j);
 }
 

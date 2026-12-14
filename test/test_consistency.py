@@ -610,6 +610,16 @@ def test_format_state_comment_lists_the_keys_it_sends():
         assert "bright_on" in hdr[hdr.index("bool flushPrefs") - 300:hdr.index("bool flushPrefs")]
 
 
+def test_info_reports_frame_timing_for_a_phone_browser():
+    # /debug needs the CSRF header, which a phone browser cannot send.
+    src = (_ROOT / "src" / "handlers.cpp").read_text(encoding="utf-8")
+    body = src[src.index("static void handleInfo()"):]
+    body = body[:body.index("\n}\n")]
+    for field in ('fps', 'frame_us', 'render_us', 'show_us', 'fx'):
+        assert '\\"%s\\":' % field in body, field
+    assert "framePeriodUs" in body and "frameRenderUs" in body and "frameShowUs" in body
+
+
 def test_update_check_and_info_report_build_numbers():
     # ota.js tells a same-SHA rebuild from the old image by build_n.
     chk = _fn_body(_src("ota.cpp"), "static void handleCheckUpdate()")

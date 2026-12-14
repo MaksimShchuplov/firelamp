@@ -32,7 +32,7 @@ All state-mutating endpoints require header `X-Requested-With: firelamp` (CSRF) 
 | `GET /reset` | — | restore all defaults |
 | `GET /checkupdate` | — | compare version (60 s cache): `current`, `latest`, `update_available`, `current_build_n`, `latest_build_n`, `date` |
 | `GET /update` | — | start OTA; ESP reboots on success |
-| `GET /info` | — | flash_mb, free_heap, min_heap, rssi_dbm, uptime_s, ip, led_stack_free, version, `build_n` (CI run number, 0 for local builds), build, `reset` (last reset reason), `crashes` (consecutive crashes that led to this boot) (no CSRF; Host checked) |
+| `GET /info` | — | flash_mb, free_heap, min_heap, rssi_dbm, uptime_s, ip, led_stack_free, version, `build_n` (CI run number, 0 for local builds), build, `reset` (last reset reason), `crashes` (consecutive crashes that led to this boot), `fx`, `fps`, `frame_us`, `render_us`, `show_us` (the same frame timing as `/debug`, readable from a phone browser, which cannot send the CSRF header) (no CSRF; Host checked) |
 | `GET /deletepreset` | `slot=0..7` | clear a preset slot |
 | `GET /resetwifi` | — | clear credentials + reboot |
 | `POST /setmqtt` | `ip,pt,u,p,t` | save MQTT broker config; `p=-` clears stored password; an empty `p` keeps it only if `ip` and `pt` are unchanged |
