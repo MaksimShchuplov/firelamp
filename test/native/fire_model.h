@@ -88,7 +88,7 @@ struct FireModel {
     }
 };
 
-// FX_FIRE_TONGUES: fire_tongues.cpp's frame (gust timer, tongueFireStep()) with
+// FX_FIRE_TONGUES: fire_tongues.cpp's frame (gust timer, tongueFireStep(), tongueSway()) with
 // the cooling ceilings recalcCooling() gives it, and the same palette and blend.
 // The per-row draws come from hw, as FireModel's do; the step's own source is a
 // separate generator, as on the lamp.
@@ -99,7 +99,7 @@ struct TongueModel {
     uint8_t    cooling  = COOLING_DEFAULT;
     uint8_t    sparking = SPARKING_DEFAULT;
     uint8_t    blend    = BLEND_DEFAULT;
-    HeatField  heat = {};
+    HeatField  heat = {}, shown = {};
     uint8_t    coolMax[ROWS];
     uint32_t   ms = 0, lastGust = 0, lastCool = 0;
     uint16_t   frames = 0;
@@ -123,10 +123,11 @@ struct TongueModel {
         if (ms - lastCool > COOLING_RECALC_INTERVAL_MS) { recalcCooling(); lastCool = ms; }
         if (ms - lastGust > WIND_CHANGE_INTERVAL) { tongueGustRetarget(state, rng); lastGust = ms; }
         tongueFireStep(heat, coolMax, sparking, state, rng);
+        tongueSway(heat, shown, state, rng);
         const uint8_t b = fireBlendStep(blend, frames);
         for (int y = 0; y < ROWS; y++)
             for (int x = 0; x < COLUMNS; x++) {
-                const Rgb8 c = pal[heat[y][x]];
+                const Rgb8 c = pal[shown[y][x]];
                 Rgb8 &px = rgb[y][x];
                 px = {nblendChannel(px.r, c.r, b), nblendChannel(px.g, c.g, b), nblendChannel(px.b, c.b, b)};
             }

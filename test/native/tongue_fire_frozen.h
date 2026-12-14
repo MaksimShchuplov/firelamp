@@ -1,8 +1,10 @@
 #pragma once
-// A frozen copy of the "tongue fire" step as the Dec 2026 study modelled it
-// (variant Z), word for word bar this comment and the namespace. FX_FIRE_TONGUES
-// (src/tongue_fire.h) is held to it frame by frame. Not to be edited along with
-// the shipped header: the statistics in effects.md are this code's.
+// A frozen copy of the "tongue fire" step as the Dec 2026 study modelled it:
+// variant Z's step with the sway study's two retuned constants (TF_COOL_Q8 29 -> 30,
+// TF_GUST_MAX 128 -> 64), and the sway itself (variant S, tfSway()), written out
+// plainly (tables read at (m * x) % COLUMNS, one coefficient per loop pass).
+// FX_FIRE_TONGUES (src/tongue_fire.h) is held to it frame by frame. Not to be
+// edited along with the shipped header: the statistics in effects.md are this code's.
 #include <cstdint>
 #include <cstring>
 #include "../../src/config.h"
@@ -14,7 +16,7 @@ constexpr uint8_t TF_BED_HEAT       = 100;  // floor of row 0: continuous ember 
 constexpr uint8_t TF_BED_PER_SPARK  = 4;    // bed = min(TF_BED_HEAT, 4 * Sparking): Sparking 0 still goes dark
 constexpr uint8_t TF_LOW_T          = 130;  // below this heat a cell cools faster: kills the red haze, sharpens tips
 constexpr uint8_t TF_LOW_GAIN       = 6;    // extra cooling = c * (TF_LOW_T - h) * 6 / 256  (x4 at h = 0)
-constexpr uint8_t TF_COOL_Q8        = 29;   // coolMax = (draw * 29 >> 8) + COOLING_ROW_BIAS, draw from coolBand(ui Cooling)
+constexpr uint8_t TF_COOL_Q8        = 30;   // coolMax = (draw * 30 >> 8) + COOLING_ROW_BIAS, draw from coolBand(ui Cooling)
 constexpr uint8_t TF_SPARK_MUL      = 3;    // P(spark in column x) = ui Sparking * 3 * g(x) / 2048, g mean 128
 constexpr uint8_t TF_SPARK_LO       = 120;  // spark heat 120..199, both neighbours get half
 constexpr uint8_t TF_SPARK_SPAN     = 80;
@@ -22,7 +24,7 @@ constexpr int     TF_K_LO = 2, TF_K_N = 4;  // base profile: Fourier modes k = 2
 constexpr int8_t  TF_COEF_MAX       = 60;
 constexpr uint8_t TF_COEF_STEP      = 10;
 constexpr int8_t  TF_COEF_DECAY     = 12;   // c -= c / 12 per frame (mean reversion)
-constexpr int16_t TF_GUST_MAX       = 128;  // Q8 columns per row step at the top row (0.5 col/row)
+constexpr int16_t TF_GUST_MAX       = 64;   // Q8 columns per row step at the top row (0.25 col/row)
 constexpr uint8_t TF_GUST_EASE      = 26;   // Q8 per frame (~0.1, as WIND_LERP_ALPHA)
 
 // cos/sin(2*pi*i/20) * 127
@@ -43,9 +45,25 @@ struct TfBytes {
     uint8_t scale(uint8_t lim) { return (uint8_t)((byte() * lim) >> 8); }   // 0..lim-1
 };
 
+// Sway: D(y, x) = G(y) * b(x, t - y frames), b = sum over m = 0, 1, 2 of
+// (a_m cos + b_m sin)(2 pi m x / 20), m = 2 at 90 / 256, each coefficient a damped
+// oscillator kicked by noise.
+constexpr int     TF_SW_N        = 5;     // a0, a1, b1, a2, b2
+constexpr int     TF_SW_KICK     = 8;
+constexpr int     TF_SW_SPRING   = 18;
+constexpr int     TF_SW_DAMP     = 8;
+constexpr int     TF_SW_MAX      = 127;
+constexpr int     TF_SW_M2       = 90;
+constexpr int     TF_SW_RING     = 64;
+constexpr int     TF_SW_G_BASE   = 6144, TF_SW_G_TOP = 2048;
+
 struct TongueFireState {
     int8_t  ca[TF_K_N] = {}, cb[TF_K_N] = {};
     int16_t gust = 0, gustTarget = 0;
+    int8_t  sw[TF_SW_N] = {};
+    int16_t swv[TF_SW_N] = {};
+    int16_t ring[TF_SW_RING][COLUMNS] = {};
+    int     head = 0;
 };
 
 inline uint8_t tfCoolMax(uint32_t draw) { return (uint8_t)(((draw * TF_COOL_Q8) >> 8) + COOLING_ROW_BIAS); }
@@ -132,6 +150,42 @@ inline void tongueFireStep(HeatField heat, const uint8_t coolMax[ROWS], uint8_t 
         uint8_t t[COLUMNS];
         memcpy(t, heat[y], COLUMNS);
         for (int x = 0; x < COLUMNS; x++) heat[y][x] = (uint8_t)((t[tfWrap(x - 1)] + 6 * t[x] + t[tfWrap(x + 1)] + 4) >> 3);
+    }
+}
+
+// After tongueFireStep(): the shown field, the heat sampled sideways at x - D.
+inline void tfSway(const HeatField heat, HeatField shown, TongueFireState &s, TfBytes &rng) {
+    for (int k = 0; k < TF_SW_N; k++) {
+        int v = s.swv[k];
+        v += (int)rng.scale(2 * TF_SW_KICK + 1) - TF_SW_KICK;
+        v -= s.sw[k] * TF_SW_SPRING / 256;
+        v -= v / TF_SW_DAMP;
+        int p = s.sw[k] + v;
+        if (p > TF_SW_MAX) p = TF_SW_MAX;
+        if (p < -TF_SW_MAX) p = -TF_SW_MAX;
+        s.swv[k] = (int16_t)v;
+        s.sw[k] = (int8_t)p;
+    }
+    s.head = (s.head + 1) % TF_SW_RING;
+    for (int x = 0; x < COLUMNS; x++) {
+        int o = s.sw[0] * TF_COS[0];
+        for (int m = 1; m <= 2; m++) {
+            const int i = (m * x) % COLUMNS;
+            const int t = s.sw[2 * m - 1] * TF_COS[i] + s.sw[2 * m] * TF_SIN[i];
+            o += (m == 2) ? (t * TF_SW_M2) >> 8 : t;
+        }
+        s.ring[s.head][x] = (int16_t)(o >> 7);
+    }
+    for (int y = 0; y < ROWS; y++) {
+        const int G = (TF_SW_G_BASE * (ROWS - y) + TF_SW_G_TOP * y) / ROWS * y / ROWS;
+        const int16_t *then = s.ring[(s.head - y + TF_SW_RING) % TF_SW_RING];
+        for (int x = 0; x < COLUMNS; x++) {
+            const int shift = -((then[x] * G) >> 8);
+            const int whole = shift >> 8, part = shift & 255;
+            const uint8_t l = heat[y][((x + whole) % COLUMNS + COLUMNS) % COLUMNS];
+            const uint8_t r = heat[y][((x + whole + 1) % COLUMNS + COLUMNS) % COLUMNS];
+            shown[y][x] = (uint8_t)((l * (256 - part) + r * part + 128) >> 8);
+        }
     }
 }
 }  // namespace frozen

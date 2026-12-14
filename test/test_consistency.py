@@ -295,6 +295,10 @@ def test_the_first_fire_still_draws_from_random8_and_the_second_never_does():
     # The Sparking slider goes in as it is (the step has its own mapping), and the
     # gust is the step's own; FX_FIRE's call stays fireStep() on random8().
     assert "tongueFireStep(s_heat, coolSnap, sparking, s_state, s_rng);" in tongues
+    # The palette is fed the swayed copy, after the step, from the same source;
+    # the heat itself is never shifted by the sway.
+    assert re.search(r"tongueFireStep\(s_heat, coolSnap, sparking, s_state, s_rng\);\s*"
+                     r"tongueSway\(s_heat, s_shown, s_state, s_rng\);\s*return s_shown;", tongues)
     assert "tongueGustRetarget(s_state, s_rng);" in tongues
     assert "WIND_CHANGE_INTERVAL" in tongues
     # Its cooling ceilings: the same per-row draws as FX_FIRE's, mapped its own way,

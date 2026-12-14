@@ -7,9 +7,11 @@
 #include "tongue_fire.h"
 
 // FX_FIRE_TONGUES: tongueFireStep() on flames, gust and a random source of its
-// own, so that nothing here moves FX_FIRE's heat or its random8() sequence.
+// own, so that nothing here moves FX_FIRE's heat or its random8() sequence; the
+// palette is fed tongueSway()'s bent copy of those flames.
 // Called from fireEffect() on Core 0 only, so plain statics are safe.
 static HeatField       s_heat;
+static HeatField       s_shown;
 static TongueFireState s_state;
 static TongueBytes     s_rng;
 static uint32_t        s_lastGust = 0;
@@ -25,5 +27,6 @@ const uint8_t (*fireTonguesStep(const uint8_t coolSnap[ROWS], uint8_t sparking))
         s_lastGust = millis();
     }
     tongueFireStep(s_heat, coolSnap, sparking, s_state, s_rng);
-    return s_heat;
+    tongueSway(s_heat, s_shown, s_state, s_rng);
+    return s_shown;
 }

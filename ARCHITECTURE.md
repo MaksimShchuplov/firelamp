@@ -47,8 +47,8 @@ src/
   main.cpp      — global definitions, LEDTask and ShowTask, setup(), loop()
   fire_math.h   — fire palette (`heatRamp()`), contrast curve, brightness-to-raw, convection, cooling, `effectiveBlend()`; FX_FIRE's step (`fireStep()`, `windRetarget()`, `windEase()`, templated so the tests can run it on a copy of `random8()`) and `Xoshiro128` (header-only, unit-tested)
   fire.cpp      — palette, brightness/gamma, wind, fire simulation on `random8()`, the temporal blend of either fire; hands off to lava.cpp / aurora.cpp / fireflies.cpp for the other effects
-  tongue_fire.h — Tongues step: cooling, blurred convection with a gust, a drifting spark profile, the ember bed; `tongueCoolMaxFor()`, `tongueGustRetarget()`, `TongueBytes` (header-only, unit-tested against a frozen copy)
-  fire_tongues.cpp — Tongues glue: its own heat field, gust and Xoshiro128 state, one `tongueFireStep()` per frame (Core 0)
+  tongue_fire.h — Tongues step: cooling, blurred convection with a gust, a drifting spark profile, the ember bed; `tongueSway()` (the shown field bent sideways by rising S-curves); `tongueCoolMaxFor()`, `tongueGustRetarget()`, `TongueBytes` (header-only, unit-tested against a frozen copy)
+  fire_tongues.cpp — Tongues glue: its own heat and shown fields, gust, sway and Xoshiro128 state, one `tongueFireStep()` and one `tongueSway()` per frame (Core 0)
   effect_math.h — shared by the three effects below: phase wrap, frame dt, the blend amount for that dt, colour mix, distance round the tube, the one frame buffer (header-only, unit-tested)
   lava.cpp      — lava-lamp effect glue: blob state, clock, blend into leds[] (Core 0)
   lava_math.h   — lava-lamp math and renderer: metaball field, blob step, colours, lavaRender() (header-only, unit-tested)

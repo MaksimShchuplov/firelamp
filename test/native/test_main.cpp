@@ -614,23 +614,26 @@ static FireLook averageLook(bool tongues, int seeds, long frames, uint8_t sparki
 }
 
 void test_tongue_step_is_the_studied_model_bit_for_bit() {
-    // tongueFireStep() against the frozen variant Z, both on the same generator
-    // from the same state, compared after every frame: heat, profile, gust and
-    // generator. Every cooling and sparking extreme (and the bed's knee at 25),
-    // gusts of both signs, eased and fractional, and whole-column ones.
+    // tongueFireStep() and tongueSway() against the frozen model (variant Z with
+    // its sway), both on the same generator from the same state, compared after
+    // every frame: heat, shown field, profile, gust, sway and generator. Every
+    // cooling and sparking extreme (and the bed's knee at 25), gusts of both
+    // signs, eased and fractional, and whole-column ones.
     const uint8_t coolings[]  = {COOLING_DEFAULT, COOLING_MIN, COOLING_MAX, 90};
     const uint8_t sparkings[] = {SPARKING_DEFAULT, SPARKING_MAX, SPARKING_MIN, 24, 25, 120, 1};
     const int16_t forced[]    = {TONGUE_GUST_MAX, -TONGUE_GUST_MAX, 0};
-    long compared = 0, mismatches = 0, burning = 0, leftward = 0, rightward = 0;
+    long compared = 0, mismatches = 0, burning = 0, leftward = 0, rightward = 0, bent = 0;
     for (uint32_t seed : {1u, 0xBADC0DEu, 77777u}) {
         TongueBytes rng;
         rng.x = Xoshiro128::seeded(seed, 11, 22, 33);
         frozen::TfBytes was;
         was.x = rng.x;
-        TongueFireState state;
-        frozen::TongueFireState model;
+        static TongueFireState state;
+        static frozen::TongueFireState model;
+        state = TongueFireState();
+        model = frozen::TongueFireState();
         Xoshiro128 hw = Xoshiro128::seeded(seed, 5, 6, 7);
-        HeatField heat = {}, modelHeat = {};
+        HeatField heat = {}, modelHeat = {}, shown = {}, modelShown = {};
         uint8_t coolSnap[ROWS], modelCool[ROWS];
         for (int f = 0; f < 5000; f++) {
             if (f % 200 == 0) {
@@ -645,16 +648,21 @@ void test_tongue_step_is_the_studied_model_bit_for_bit() {
             if (f % 1000 == 500) state.gustTarget = model.gustTarget = forced[(f / 1000) % 3];
             const uint8_t sparking = sparkings[(f / 300) % 7];
             tongueFireStep(heat, coolSnap, sparking, state, rng);
+            tongueSway(heat, shown, state, rng);
             frozen::tongueFireStep(modelHeat, modelCool, sparking, model, was);
+            frozen::tfSway(modelHeat, modelShown, model, was);
             int lit = 0;
             for (int y = 0; y < ROWS; y++) for (int x = 0; x < COLUMNS; x++) lit += heat[y][x] > 0;
             burning   += lit > 100;
             leftward  += state.gust < 0;
             rightward += state.gust > 0;
+            bent      += memcmp(heat, shown, sizeof(heat)) != 0;
             compared++;
-            if (memcmp(heat, modelHeat, sizeof(heat)) || memcmp(coolSnap, modelCool, sizeof(coolSnap))
+            if (memcmp(heat, modelHeat, sizeof(heat)) || memcmp(shown, modelShown, sizeof(shown))
+                || memcmp(coolSnap, modelCool, sizeof(coolSnap))
                 || memcmp(state.ca, model.ca, sizeof(state.ca)) || memcmp(state.cb, model.cb, sizeof(state.cb))
                 || state.gust != model.gust || state.gustTarget != model.gustTarget
+                || memcmp(state.sway, model.sw, sizeof(state.sway)) || memcmp(state.swayVel, model.swv, sizeof(state.swayVel))
                 || memcmp(rng.x.s, was.x.s, sizeof(rng.x.s)) || rng.buf != was.buf || rng.left != was.left)
                 mismatches++;
         }
@@ -663,7 +671,103 @@ void test_tongue_step_is_the_studied_model_bit_for_bit() {
     TEST_ASSERT_GREATER_THAN(10000, burning);
     TEST_ASSERT_GREATER_THAN(1000, leftward);
     TEST_ASSERT_GREATER_THAN(1000, rightward);
+    TEST_ASSERT_GREATER_THAN(10000, bent);
     TEST_ASSERT_EQUAL(0, mismatches);
+}
+
+void test_tongue_sway_reaches_the_tube_both_ways_and_never_wraps_twice() {
+    // The oscillators stay within their clamp, swing both ways, and the largest
+    // shift the clamp allows stays under a tube's width, which tongueWrap()
+    // (one wrap) relies on.
+    static TongueFireState s;
+    s = TongueFireState();
+    TongueBytes rng;
+    rng.x = Xoshiro128::seeded(3, 1, 4, 1);
+    static HeatField heat, shown;
+    int lo[TONGUE_SWAY_COEFS] = {}, hi[TONGUE_SWAY_COEFS] = {};
+    for (int f = 0; f < 20000; f++) {
+        tongueSway(heat, shown, s, rng);
+        for (int k = 0; k < TONGUE_SWAY_COEFS; k++) {
+            if (s.sway[k] < lo[k]) lo[k] = s.sway[k];
+            if (s.sway[k] > hi[k]) hi[k] = s.sway[k];
+        }
+    }
+    for (int k = 0; k < TONGUE_SWAY_COEFS; k++) {
+        TEST_ASSERT_TRUE(lo[k] < -40 && hi[k] > 40);
+        TEST_ASSERT_TRUE(lo[k] >= -TONGUE_SWAY_COEF_MAX && hi[k] <= TONGUE_SWAY_COEF_MAX);
+    }
+    const int bMax = (TONGUE_SWAY_COEF_MAX * 127 + 2 * TONGUE_SWAY_COEF_MAX * 127
+                      + ((2 * TONGUE_SWAY_COEF_MAX * 127 * TONGUE_SWAY_M2_Q8) >> 8)) >> 7;
+    int gMax = 0;
+    for (int y = 0; y < ROWS; y++) {
+        const int g = (TONGUE_SWAY_GAIN_BASE * (ROWS - y) + TONGUE_SWAY_GAIN_TOP * y) / ROWS * y / ROWS;
+        if (g > gMax) gMax = g;
+    }
+    TEST_ASSERT_TRUE(((bMax * gMax) >> 16) + 1 < COLUMNS);
+}
+
+// Bends, in columns: the sideways shift that best matches a 5-column window of row
+// y + 4 to row y (SSD, -2..2 in 1/8 steps), wherever both hold a flame, and how
+// much that shift changes from rows y..y+4 to rows y+4..y+8. A straight tongue,
+// leaning or not, keeps its shift; a curved one changes it.
+struct BendLook { double change = 0; long n = 0; };
+static void addBends(BendLook &look, const Rgb8 frame[ROWS][COLUMNS]) {
+    double L[ROWS][COLUMNS], shift[ROWS][COLUMNS];
+    bool ok[ROWS][COLUMNS] = {};
+    for (int y = 0; y < ROWS; y++) for (int x = 0; x < COLUMNS; x++) L[y][x] = fireLuma(frame[y][x]);
+    for (int y = 2; y <= 14; y += 2)
+        for (int xc = 0; xc < COLUMNS; xc++) {
+            double m0 = 0, m1 = 0;
+            for (int d = -2; d <= 2; d++) { m0 += L[y][(xc + d + COLUMNS) % COLUMNS]; m1 += L[y + 4][(xc + d + COLUMNS) % COLUMNS]; }
+            if (m0 < 200 || m1 < 200) continue;
+            double best = 1e30;
+            for (int k = -16; k <= 16; k++) {
+                double e = 0;
+                for (int d = -2; d <= 2; d++) {
+                    const double xs = xc + d + k / 8.0, fl = floor(xs), fr = xs - fl;
+                    const int a = (((int)fl % COLUMNS) + COLUMNS) % COLUMNS, b = (a + 1) % COLUMNS;
+                    const double dd = L[y + 4][a] * (1 - fr) + L[y + 4][b] * fr - L[y][(xc + d + COLUMNS) % COLUMNS];
+                    e += dd * dd;
+                }
+                if (e < best) { best = e; shift[y][xc] = k / 8.0; }
+            }
+            ok[y][xc] = true;
+        }
+    for (int y = 2; y <= 10; y += 2)
+        for (int x = 0; x < COLUMNS; x++)
+            if (ok[y][x] && ok[y + 4][x]) { look.change += fabs(shift[y + 4][x] - shift[y][x]); look.n++; }
+}
+
+void test_tongues_bend_and_the_bends_rise() {
+    // The same run seen twice: the heat tongueFireStep() leaves (tongues straight
+    // or leaning with the gust) and the field tongueSway() shows, both through
+    // the palette and the same blend. The study (50,000 frames, 6 seeds, the
+    // like measure over rows 2..22 of the blended frames): 0.41 columns for variant Z, 0.74
+    // with the sway. Here 2 seeds x 1,500 frames (0.40 and 0.73); held to 1.6x.
+    BendLook straight, swayed;
+    static Rgb8 unswayed[ROWS][COLUMNS];
+    for (int s = 0; s < 2; s++) {
+        static TongueModel model(Xoshiro128::seeded(1, 2, 3, 4), 0);
+        model = TongueModel(Xoshiro128::seeded(0x5EED + s, 0x89ABCDEFu, 0x0F1E2D3Cu, 0x4B5A6978u), 200 + s);
+        memset(unswayed, 0, sizeof(unswayed));
+        for (int f = 0; f < 1900; f++) {
+            model.frame();
+            for (int y = 0; y < ROWS; y++)
+                for (int x = 0; x < COLUMNS; x++) {
+                    const Rgb8 c = model.pal[model.heat[y][x]];
+                    Rgb8 &px = unswayed[y][x];
+                    px = {nblendChannel(px.r, c.r, model.blend), nblendChannel(px.g, c.g, model.blend), nblendChannel(px.b, c.b, model.blend)};
+                }
+            if (f < 400 || f % 3) continue;
+            addBends(straight, unswayed);
+            addBends(swayed, model.rgb);
+        }
+    }
+    TEST_ASSERT_GREATER_THAN(2000, straight.n);
+    TEST_ASSERT_GREATER_THAN(2000, swayed.n);
+    const double a = straight.change / straight.n, b = swayed.change / swayed.n;
+    printf("tongue bends: straight %.3f, swayed %.3f columns\n", a, b);
+    TEST_ASSERT_TRUE(b > 1.6 * a);
 }
 
 void test_tongue_mode_table_is_the_modulo_it_replaced() {
@@ -676,9 +780,10 @@ void test_tongue_mode_table_is_the_modulo_it_replaced() {
 }
 
 void test_tongues_are_as_bright_and_as_tall_as_the_fire() {
-    // The study at defaults (variant Z against the fire, effects.md): mean
-    // luminance 44.80 / 42.90, flame height 18.24 / 18.02 rows. Here 3 seeds x
-    // 3,000 frames: one seed's sd is ~1.6 luminance and ~0.5 rows.
+    // The study at defaults (the swayed tongues against the fire, effects.md):
+    // mean luminance 43.31 / 42.97, flame height 17.99 / 18.04 rows. Here 3 seeds
+    // x 3,000 frames (43.41 / 44.50, 18.03 / 18.44): one seed's sd is ~1.6
+    // luminance and ~0.5 rows.
     const FireLook fire = averageLook(false, 3, 3000), tongues = averageLook(true, 3, 3000);
     TEST_ASSERT_FLOAT_WITHIN((float)(0.06 * fire.mean), (float)fire.mean, (float)tongues.mean);
     TEST_ASSERT_FLOAT_WITHIN(1.0f, (float)fire.height, (float)tongues.height);
@@ -686,8 +791,8 @@ void test_tongues_are_as_bright_and_as_tall_as_the_fire() {
 }
 
 void test_tongues_have_no_column_comb_at_the_base() {
-    // Alternating columns over the bottom 5 rows, |mean of L·(-1)^x|: 12.94 for
-    // the fire, 0.95 for the tongues in the study. Held to under a quarter.
+    // Alternating columns over the bottom 5 rows, |mean of L·(-1)^x|: 12.85 for
+    // the fire, 0.89 for the tongues in the study. Held to under a quarter.
     const FireLook fire = averageLook(false, 3, 3000), tongues = averageLook(true, 3, 3000);
     TEST_ASSERT_TRUE(tongues.combBed < 0.25 * fire.combBed);
 }
@@ -2315,6 +2420,8 @@ int main() {
     RUN_TEST(test_fire_step_discards_the_stir_draws_before_that_cell_and_nowhere_else);
     RUN_TEST(test_xoshiro128_is_the_published_generator);
     RUN_TEST(test_tongue_step_is_the_studied_model_bit_for_bit);
+    RUN_TEST(test_tongue_sway_reaches_the_tube_both_ways_and_never_wraps_twice);
+    RUN_TEST(test_tongues_bend_and_the_bends_rise);
     RUN_TEST(test_tongue_mode_table_is_the_modulo_it_replaced);
     RUN_TEST(test_tongues_are_as_bright_and_as_tall_as_the_fire);
     RUN_TEST(test_tongues_have_no_column_comb_at_the_base);

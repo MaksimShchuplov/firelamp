@@ -7,7 +7,9 @@
 // are three cells wide and follow a slowly drifting profile g(x) round the tube
 // (TONGUE_MODES Fourier modes from TONGUE_K_LO, of random-walking amplitude); row 0 never drops
 // below an ember bed, blurred into row 1; cells below TONGUE_LOW_HEAT cool faster.
-// The native tests hold this to a frozen copy of the studied model, frame by
+// tongueSway() then shows that heat bent sideways, by bends that start at the bed
+// and rise with the flames, differently round the tube.
+// The native tests hold both to a frozen copy of the studied model, frame by
 // frame: any change here changes how the effect looks.
 #include <cstdint>
 #include <cstring>
@@ -30,6 +32,18 @@ static const int8_t TONGUE_MODE_SIN[TONGUE_MODES][COLUMNS] = {
     {0, 127, 0, -127, 0, 127, 0, -127, 0, 127, 0, -127, 0, 127, 0, -127, 0, 127, 0, -127},
 };
 
+// The sway's modes m = 1, 2 round the tube: cos / sin(2 pi m x / COLUMNS) * 127, rounded.
+static const int8_t TONGUE_SWAY_COS[2][COLUMNS] = {
+    {127, 121, 103, 75, 39, 0, -39, -75, -103, -121, -127, -121, -103, -75, -39, 0, 39, 75, 103, 121},
+    {127, 103, 39, -39, -103, -127, -103, -39, 39, 103, 127, 103, 39, -39, -103, -127, -103, -39, 39, 103},
+};
+static const int8_t TONGUE_SWAY_SIN[2][COLUMNS] = {
+    {0, 39, 75, 103, 121, 127, 121, 103, 75, 39, 0, -39, -75, -103, -121, -127, -121, -103, -75, -39},
+    {0, 75, 121, 121, 75, 0, -75, -121, -121, -75, 0, 75, 121, 121, 75, 0, -75, -121, -121, -75},
+};
+static_assert((TONGUE_SWAY_HISTORY & (TONGUE_SWAY_HISTORY - 1)) == 0, "TONGUE_SWAY_HISTORY must be a power of 2");
+static_assert(ROWS <= TONGUE_SWAY_HISTORY, "the top row's delay must fit in the history");
+
 // Four random bytes per xoshiro128** call, lowest first. always_inline here and
 // on tongueWrap(): left to itself the compiler calls each out of line, once or
 // more per cell, and spills the loop's registers around every call.
@@ -49,6 +63,10 @@ struct TongueBytes {
 struct TongueFireState {
     int8_t  ca[TONGUE_MODES] = {}, cb[TONGUE_MODES] = {};
     int16_t gust = 0, gustTarget = 0;
+    int8_t  sway[TONGUE_SWAY_COEFS] = {};          // m = 0, m = 1 cos, sin, m = 2 cos, sin
+    int16_t swayVel[TONGUE_SWAY_COEFS] = {};
+    int16_t base[TONGUE_SWAY_HISTORY][COLUMNS] = {};   // b(x) of recent frames, Q8 columns
+    uint8_t head = 0;
 };
 
 // A row's cooling ceiling for one draw from coolBand(Cooling): FX_FIRE's
@@ -131,5 +149,48 @@ inline void tongueFireStep(HeatField heat, const uint8_t coolMax[ROWS], uint8_t 
         uint8_t t[COLUMNS];
         memcpy(t, heat[y], COLUMNS);
         for (int x = 0; x < COLUMNS; x++) heat[y][x] = (uint8_t)((t[tongueWrap(x - 1)] + 6 * t[x] + t[tongueWrap(x + 1)] + 4) >> 3);
+    }
+}
+
+// One frame of the sway, after tongueFireStep(): advances the oscillators, records
+// this frame's b(x), and writes into shown the heat shifted sideways by
+// D(y, x) = G(y) * b(x, t - y): row y bends as the bed's b did y frames ago, so a
+// bend rises a row a frame, a little slower than the flames (~1.4 rows a frame,
+// convectHeat()), and grows as it rises. A shift of the shown field only, never of the
+// heat: the flames' transport stays tongueFireStep()'s, so the bends add no smear
+// frame after frame. Row 0 (G = 0) is shown as it is.
+inline void tongueSway(const HeatField heat, HeatField shown, TongueFireState &s, TongueBytes &rng) {
+    for (int k = 0; k < TONGUE_SWAY_COEFS; k++) {
+        const int p = s.sway[k];
+        int v = s.swayVel[k] + rng.scale(2 * TONGUE_SWAY_KICK + 1) - TONGUE_SWAY_KICK - p * TONGUE_SWAY_SPRING / 256;
+        v -= v / TONGUE_SWAY_DAMP;
+        const int q = p + v;
+        s.swayVel[k] = (int16_t)v;
+        s.sway[k] = (int8_t)(q > TONGUE_SWAY_COEF_MAX ? TONGUE_SWAY_COEF_MAX : (q < -TONGUE_SWAY_COEF_MAX ? -TONGUE_SWAY_COEF_MAX : q));
+    }
+    s.head = (uint8_t)((s.head + 1) & (TONGUE_SWAY_HISTORY - 1));
+    int16_t *now = s.base[s.head];
+    for (int x = 0; x < COLUMNS; x++) {
+        const int m1 = s.sway[1] * TONGUE_SWAY_COS[0][x] + s.sway[2] * TONGUE_SWAY_SIN[0][x];
+        const int m2 = s.sway[3] * TONGUE_SWAY_COS[1][x] + s.sway[4] * TONGUE_SWAY_SIN[1][x];
+        now[x] = (int16_t)((s.sway[0] * 127 + m1 + ((m2 * TONGUE_SWAY_M2_Q8) >> 8)) >> 7);
+    }
+    memcpy(shown[0], heat[0], COLUMNS);
+    for (int y = 1; y < ROWS; y++) {
+        const int16_t *b = s.base[(s.head - y) & (TONGUE_SWAY_HISTORY - 1)];
+        const int g = (TONGUE_SWAY_GAIN_BASE * (ROWS - y) + TONGUE_SWAY_GAIN_TOP * y) / ROWS * y / ROWS;
+        // The row three times over, so x + w (|w| < COLUMNS - 1) needs no wrap.
+        uint8_t ring[3 * COLUMNS];
+        memcpy(ring, heat[y], COLUMNS);
+        memcpy(ring + COLUMNS, heat[y], COLUMNS);
+        memcpy(ring + 2 * COLUMNS, heat[y], COLUMNS);
+        const uint8_t *mid = ring + COLUMNS;
+        uint8_t *out = shown[y];
+        for (int x = 0; x < COLUMNS; x++) {
+            const int w = -((b[x] * g) >> 8);                   // Q8 columns: shown x takes heat at x + w
+            const uint8_t *p = mid + x + (w >> 8);
+            const int wf = w & 255;
+            out[x] = (uint8_t)(((p[0] << 8) + (p[1] - p[0]) * wf + 128) >> 8);
+        }
     }
 }

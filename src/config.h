@@ -116,14 +116,14 @@
 #define FX_DEFAULT              FX_FIRE
 
 // ---- Tongues (FX_FIRE_TONGUES; tongue_fire.h, effects.md) ----------------------
-// Tuned on the model against FX_FIRE at the defaults (study "variant Z", Dec 2026):
-// same brightness and flame height, no column comb at the base. Changing any of
-// these changes how the effect looks.
+// Tuned on the model against FX_FIRE at the defaults (study "variant Z", Dec 2026,
+// and its sway, "variant S"): same brightness and flame height, no column comb at
+// the base. Changing any of these changes how the effect looks.
 #define TONGUE_BED_HEAT         100     // floor of row 0: a continuous ember bed (palette: red-orange)
 #define TONGUE_BED_PER_SPARK    4       // bed = min(TONGUE_BED_HEAT, 4 * Sparking): Sparking 0 still goes dark
 #define TONGUE_LOW_HEAT         130     // below this heat a cell cools faster: no red haze, sharper tips
 #define TONGUE_LOW_GAIN         6       // extra cooling = c * (TONGUE_LOW_HEAT - h) * 6 / 256 (x4 at h = 0)
-#define TONGUE_COOL_Q8          29      // a row's cooling ceiling = (draw * 29 >> 8) + COOLING_ROW_BIAS, draw from coolBand(Cooling)
+#define TONGUE_COOL_Q8          30      // a row's cooling ceiling = (draw * 30 >> 8) + COOLING_ROW_BIAS, draw from coolBand(Cooling)
 #define TONGUE_SPARK_MUL        3       // P(spark in column x) = Sparking * 3 * g(x) / 2048, g averaging 128
 #define TONGUE_SPARK_LO         120     // spark heat 120..199; both neighbours get half
 #define TONGUE_SPARK_SPAN       80
@@ -132,8 +132,20 @@
 #define TONGUE_COEF_MAX         60
 #define TONGUE_COEF_STEP        10
 #define TONGUE_COEF_DECAY       12      // c -= c / 12 per frame: the profile drifts back towards even
-#define TONGUE_GUST_MAX         128     // Q8 columns per row step at the top row (0.5 column per row)
+#define TONGUE_GUST_MAX         64      // Q8 columns per row step at the top row (1/4 column per row; the sway does the rest)
 #define TONGUE_GUST_EASE        26      // Q8 per frame (~0.1, as WIND_LERP_ALPHA)
+// Sway (tongueSway()): the shown field is the heat shifted sideways by
+// D(y, x) = G(y) * b(x, t - y frames), b a sum of modes m = 0, 1, 2 round the tube
+// whose coefficients are noise-driven damped oscillators (period ~24 frames).
+#define TONGUE_SWAY_COEFS       5       // m = 0; m = 1 cos, sin; m = 2 cos, sin
+#define TONGUE_SWAY_KICK        8       // velocity += uniform -8..8 per frame
+#define TONGUE_SWAY_SPRING      18      // velocity -= coef * 18 / 256: period 2 pi / sqrt(18 / 256) ~ 24 frames (~0.6 s)
+#define TONGUE_SWAY_DAMP        8       // velocity -= velocity / 8
+#define TONGUE_SWAY_COEF_MAX    127     // |coef| clamp (~6 sd): keeps |D| under 15 columns, so one wrap suffices
+#define TONGUE_SWAY_M2_Q8       90      // weight of the m = 2 modes: more would tear tongues apart where D changes along x
+#define TONGUE_SWAY_HISTORY     64      // frames of b kept (row y reads y frames back); a power of 2, >= ROWS
+#define TONGUE_SWAY_GAIN_BASE   6144    // G(y) = (6144 (ROWS - y) + 2048 y) / ROWS * y / ROWS, Q8: 0 at the bed, ~8 from mid-height up
+#define TONGUE_SWAY_GAIN_TOP    2048
 
 // ---- Lava lamp (lava.cpp, lava_math.h) ----------------------------------------
 // Metaballs on the cylinder: each blob's field is r²/d², the wax surface sits
