@@ -62,5 +62,17 @@ inline void truncateUtf8(String &s, int maxChars) {
                               && ip[4] == '0' && ip[5] == '.' && ip[6] == '0' && ip[7] == '\0');
     };
     if (mdnsName && *mdnsName && (same(mdnsName, "") || same(mdnsName, ".local"))) return true;
+    // mDNS renames a clashing name to <name>-2, -3, ... (_mdns_mangle_name).
+    if (mdnsName && *mdnsName) {
+        size_t m = 0;
+        while (mdnsName[m]) m++;
+        size_t end = n;
+        if (end > 6 && lower(host[end - 6]) == '.' && lower(host[end - 5]) == 'l' && lower(host[end - 4]) == 'o'
+            && lower(host[end - 3]) == 'c' && lower(host[end - 2]) == 'a' && lower(host[end - 1]) == 'l') end -= 6;
+        bool prefix = end > m + 1 && host[m] == '-';
+        for (size_t i = 0; prefix && i < m; i++) prefix = lower(host[i]) == lower(mdnsName[i]);
+        for (size_t i = m + 1; prefix && i < end; i++) prefix = host[i] >= '0' && host[i] <= '9';
+        if (prefix && end - m - 1 <= 3) return true;
+    }
     return (usable(staIp) && same(staIp, "")) || (usable(apIp) && same(apIp, ""));
 }

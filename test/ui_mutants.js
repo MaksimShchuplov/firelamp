@@ -226,7 +226,10 @@ const FILE_AREA = {
 
 function areaFiles(m) {
   const names = m.area && fs.existsSync(path.join(ROOT, 'test/ui', `${m.area}.test.js`)) ? [m.area] : (FILE_AREA[m.file] || []);
-  return names.map(n => `test/ui/${n}.test.js`);
+  return names.map(n => `test/ui/${n}.test.js`).filter(f => {
+    if (fs.existsSync(path.join(ROOT, f))) return true;
+    throw new Error(`FILE_AREA names a missing test file: ${f}`);
+  });
 }
 
 function runSuite(m, suite = SUITE) {

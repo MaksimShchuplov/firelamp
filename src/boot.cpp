@@ -81,7 +81,9 @@ void reportCrashDump() {
     if (!resetWasCrash()) return;
     const uint32_t t0 = millis();
     esp_core_dump_summary_t dump;
-    const bool have = esp_core_dump_get_summary(&dump) == ESP_OK;
+    // A half-written dump is checked (CRC) before it is parsed.
+    const bool valid = esp_core_dump_image_check() == ESP_OK;
+    const bool have = valid && esp_core_dump_get_summary(&dump) == ESP_OK;
     if (have) {
         // After a rollback the dump on flash is the other image's: its addresses
         // mean nothing against this firmware's ELF.
@@ -100,7 +102,7 @@ void reportCrashDump() {
     } else {
         LOG_WARN("this crash left no readable core dump");
     }
-    if (have || esp_core_dump_image_check() == ESP_OK) {
+    if (valid) {
         const esp_err_t err = esp_core_dump_image_erase();
         LOG_INFO("core dump %s (read + erase took %lu ms)", err == ESP_OK ? "erased" : "NOT erased",
                  (unsigned long)(millis() - t0));

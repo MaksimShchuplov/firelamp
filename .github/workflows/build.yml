@@ -90,15 +90,25 @@ jobs:
       # unreachable tag or a manual run publishes.
       - name: Decide whether to release
         id: changes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PREV_TAG=$(git tag --list 'build-*' | sort -r | sed -n '1p')
+          # The git tag "latest" never moves; the release's target commit does.
+          LATEST=$(gh api "repos/${{ github.repository }}/releases/tags/latest" --jq .target_commitish 2>/dev/null || true)
+          INPUTS="src ui platformio.ini partitions*.csv build_page.py get_version.py .github/workflows/build.yml"
           RELEASE=true
-          if [ "${{ github.event_name }}" = "push" ] && [ -n "$PREV_TAG" ] && git cat-file -e "${PREV_TAG}^{commit}" 2>/dev/null; then
-            if git diff --quiet "$PREV_TAG" HEAD -- src ui platformio.ini 'partitions*.csv' build_page.py get_version.py; then
+          # Compared with latest too: if the last run published its build-* tag
+          # but failed to move latest, the next push must still move it.
+          if [ "${{ github.event_name }}" = "push" ] && [ -n "$PREV_TAG" ] && [ -n "$LATEST" ] \
+             && git cat-file -e "${PREV_TAG}^{commit}" 2>/dev/null \
+             && git cat-file -e "${LATEST}^{commit}" 2>/dev/null; then
+            # shellcheck disable=SC2086
+            if git diff --quiet "$PREV_TAG" HEAD -- $INPUTS && git diff --quiet "$LATEST" HEAD -- $INPUTS; then
               RELEASE=false
             fi
           fi
-          echo "release=${RELEASE} (previous tag: ${PREV_TAG:-none})"
+          echo "release=${RELEASE} (previous tag: ${PREV_TAG:-none}, latest: ${LATEST:-unknown})"
           echo "release=${RELEASE}" >> "$GITHUB_OUTPUT"
 
       - name: Generate version.json and changelog

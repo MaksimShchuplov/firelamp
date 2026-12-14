@@ -109,6 +109,14 @@ static bool applySimpleParam(int lo, int hi, std::atomic<uint8_t> &param, void (
 }
 
 static void handleRoot() {
+    // Opened by a router name (firelamp.lan) the page would load and every
+    // change would get 403. Send the browser to the lamp's IP instead: a
+    // redirect to another origin gives a rebound page nothing it can read.
+    if (!hostIsLamp() && WiFi.status() == WL_CONNECTED) {
+        server.sendHeader("Location", "http://" + WiFi.localIP().toString() + "/");
+        server.send(302, "text/plain", "");
+        return;
+    }
     server.sendHeader("X-Content-Type-Options", "nosniff");
     server.sendHeader("X-Frame-Options", "SAMEORIGIN");
     server.sendHeader("Referrer-Policy", "no-referrer");

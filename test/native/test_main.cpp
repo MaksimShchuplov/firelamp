@@ -1794,6 +1794,16 @@ void test_lamp_host_ignores_case() {
     TEST_ASSERT_TRUE(lampHost("FireLamp.Local"));
     TEST_ASSERT_TRUE(lampHost("FIRELAMP"));
     TEST_ASSERT_TRUE(isLampHost("firelamp.local", "FireLamp", "", ""));
+    // mDNS renames the lamp after a name clash.
+    TEST_ASSERT_TRUE(lampHost("firelamp-2.local"));
+    TEST_ASSERT_TRUE(lampHost("FireLamp-12.local.:80"));
+    TEST_ASSERT_TRUE(lampHost("firelamp-3"));
+    TEST_ASSERT_FALSE(lampHost("firelamp-.local"));
+    TEST_ASSERT_FALSE(lampHost("firelamp-2a.local"));
+    TEST_ASSERT_FALSE(lampHost("firelamp-1234.local"));
+    TEST_ASSERT_FALSE(lampHost("firelamp-2.local.evil.com"));
+    TEST_ASSERT_FALSE(lampHost("firelamp-2.evil"));
+    TEST_ASSERT_FALSE(lampHost("xfirelamp-2.local"));
 }
 
 void test_lamp_host_accepts_one_trailing_dot() {

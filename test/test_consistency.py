@@ -242,6 +242,16 @@ def test_state_changing_requests_check_the_host_header():
     assert 's_flashAuth = (server.header("X-Requested-With") == "firelamp") && hostIsLamp();' in start
 
 
+def test_the_page_opened_by_another_name_redirects_to_the_lamp_ip():
+    # Under a router name (firelamp.lan) every change would get 403 while the
+    # page looked fine; the redirect sends the browser where requests work.
+    src = (_ROOT / "src" / "handlers.cpp").read_text(encoding="utf-8")
+    body = src[src.index("static void handleRoot()"):]
+    body = body[:body.index("\n}\n")]
+    head = body[:body.index("X-Content-Type-Options")]
+    assert "!hostIsLamp()" in head and "302" in head and "WiFi.localIP()" in head
+
+
 def test_readable_endpoints_with_something_to_hide_check_the_host_header():
     # No CSRF header on these (the page and a browser tab read them plainly), but
     # a rebound page must not: broker and username, addresses, crash backtraces.
