@@ -1,7 +1,8 @@
 ---
-description: FireLamp ESP32-S3 project context, architecture and coding guidelines
+description: FireLamp ESP32-S3 project rules (core); area detail in .claude/rules/
 alwaysApply: true
 ---
 
-@ARCHITECTURE.md
-@CODING.md
+@CLAUDE.md
+
+Area detail: before editing a file, open the file in `.claude/rules/` whose `paths:` list covers it. Index: `ARCHITECTURE.md`.

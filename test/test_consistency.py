@@ -629,7 +629,7 @@ def _debug_handler():
 
 
 def test_debug_sends_every_field_the_api_table_names():
-    arch = (_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    arch = (_ROOT / ".claude" / "rules" / "http.md").read_text(encoding="utf-8")
     row = re.search(r"^\| `GET /debug` \|.*$", arch, re.M).group(0)
     fields = re.findall(r"`([a-z_]+)`", row)
     assert {"led_stack_free", "show_stack_free", "loop_stack_free", "render_us", "show_us", "frame_us",
