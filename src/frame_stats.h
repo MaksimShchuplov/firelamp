@@ -35,11 +35,11 @@ inline uint8_t frameFxSlot(bool overlay, uint8_t fx) {
 }
 
 // Whether LEDTask may go on to render the next frame while this one is still
-// being sent. Only for the effects that move by elapsed time: the fire advances
-// one step per frame, so its period has to stay render + show, and a bar or the
-// pre-restart blank must be on the strip before anything else happens.
+// being sent. Only for the effects that move by elapsed time: either fire
+// advances one step per frame, so its period has to stay render + show, and a
+// bar or the pre-restart blank must be on the strip before anything else happens.
 inline bool frameOverlapsShow(uint8_t fxSlot) {
-    return fxSlot < FX_COUNT && fxSlot != FX_FIRE;
+    return fxSlot < FX_COUNT && fxSlot != FX_FIRE && fxSlot != FX_FIRE_TONGUES;
 }
 
 // How many black frames in a row have been sent completely: what LEDTask's answer

@@ -1,4 +1,6 @@
-const EFFECT_COUNT = 4;
+const EFFECT_COUNT = 5;
+// The effects the flame sliders (contrast, cooling, sparking, blend) shape.
+const FIRE_EFFECTS = [0, 4];
 const THEME_COUNT = 4;
 let pollFails = 0;
 let lastSliderInput = 0;

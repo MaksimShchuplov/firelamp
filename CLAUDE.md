@@ -158,7 +158,7 @@ node --check ui/js/<changed>.js      # syntax check any edited JS (it ships as o
 
 No hardware needed — everything is native (the C++ tests build against the ArduinoJson PlatformIO fetches: run `pio pkg install -e esp32s3` once in a fresh clone). `make test` takes ~4 s; `make mutants` ~30 s locally (~1.5–3 min in CI). If a change
 touches a header-only helper tested natively (`text_utils.h`, `ota_utils.h`, `mqtt_state.h`, `json_number.h`, `fire_math.h`,
-`effect_math.h`, `lava_math.h`, `aurora_math.h`, `firefly_math.h`, `frame_stats.h`), update the test in the same commit.
+`effect_math.h`, `lava_math.h`, `aurora_math.h`, `firefly_math.h`, `tongue_fire.h`, `frame_stats.h`), update the test in the same commit.
 `test/native/test_main.cpp` includes the shipped headers and calls their functions; no firmware formula is mirrored there; the one copy left is FastLED 3.9.4's `nblend` (`nblendChannel`), to update if FastLED is upgraded.
 
 `test/ui/*.test.js` run the REAL `ui/js` scripts (in `JS_FILES` order, plus

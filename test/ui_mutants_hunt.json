@@ -1025,7 +1025,7 @@
   "id": "effect/alt-effect-keeps-flame-sliders",
   "area": "effect",
   "file": "js/state.js",
-  "find": "  document.body.classList.toggle('nofire', n !== 0);\n",
+  "find": "  document.body.classList.toggle('nofire', !FIRE_EFFECTS.includes(n));\n",
   "replace": "",
   "why": "In Lava lamp or Aurora mode the contrast, cooling, sparking and blend sliders stay visible although they do nothing."
  },
@@ -1041,7 +1041,7 @@
   "id": "effect/aurora-hides-nothing",
   "area": "effect",
   "file": "js/state.js",
-  "find": "toggle('nofire', n !== 0)",
+  "find": "toggle('nofire', !FIRE_EFFECTS.includes(n))",
   "replace": "toggle('nofire', n === 1)",
   "why": "Aurora shows the flame sliders although they do nothing there; only Lava lamp hides them."
  },
@@ -1051,7 +1051,7 @@
   "file": "js/sliders.js",
   "find": "fx < EFFECT_COUNT; fx++",
   "replace": "fx < EFFECT_COUNT - 1; fx++",
-  "why": "The Fireflies button does nothing when tapped."
+  "why": "The Tongues button, the last one wired, does nothing when tapped."
  },
  {
   "id": "effect/fireflies-rejected-as-out-of-range",
@@ -1060,5 +1060,61 @@
   "find": "n > 0 && n < EFFECT_COUNT",
   "replace": "n > 0 && n < 3",
   "why": "Choosing Fireflies highlights Flames and shows the flame sliders, because the UI treats effect 3 as unknown."
+ },
+ {
+  "id": "effect/tongues-hides-the-flame-sliders",
+  "area": "effect",
+  "file": "js/globals.js",
+  "find": "const FIRE_EFFECTS = [0, 4];",
+  "replace": "const FIRE_EFFECTS = [0];",
+  "why": "Tongues is a fire, shaped by contrast, cooling, sparking and blend, yet choosing it hides those four sliders."
+ },
+ {
+  "id": "effect/only-tongues-shows-the-flame-sliders",
+  "area": "effect",
+  "file": "js/globals.js",
+  "find": "const FIRE_EFFECTS = [0, 4];",
+  "replace": "const FIRE_EFFECTS = [4];",
+  "why": "Plain Flames loses its sliders: only Tongues counts as a fire."
+ },
+ {
+  "id": "effect/only-effect-zero-keeps-the-flame-sliders",
+  "area": "effect",
+  "file": "js/state.js",
+  "find": "!FIRE_EFFECTS.includes(n)",
+  "replace": "n !== 0",
+  "why": "Tongues hides the flame sliders, as it did when Flames was the only fire: the test is for effect 0, not for the list of fires."
+ },
+ {
+  "id": "effect/tongues-rejected-as-out-of-range",
+  "area": "effect",
+  "file": "js/state.js",
+  "find": "n > 0 && n < EFFECT_COUNT",
+  "replace": "n > 0 && n < 4",
+  "why": "Choosing Tongues highlights Flames, because the UI treats effect 4 as unknown; the lamp is on one fire and the page shows the other."
+ },
+ {
+  "id": "effect/tongues-not-locked-during-ota",
+  "area": "effect",
+  "file": "js/ota.js",
+  "find": "'fx3', 'fx4',",
+  "replace": "'fx3',",
+  "why": "The Tongues button stays live while an update installs and sends /setfx into a lamp that is flashing."
+ },
+ {
+  "id": "effect/tongues-label-not-translated",
+  "area": "effect",
+  "file": "js/lang.js",
+  "find": "  fx4: ['Tongues', 'Языки'],\n",
+  "replace": "",
+  "why": "In Russian the fifth effect button keeps its English label."
+ },
+ {
+  "id": "effect/fifth-effect-highlight-skipped",
+  "area": "effect",
+  "file": "js/state.js",
+  "find": "for (let i = 0; i < EFFECT_COUNT; i++) markChoice",
+  "replace": "for (let i = 0; i < EFFECT_COUNT - 1; i++) markChoice",
+  "why": "Tongues is never highlighted, and stays highlighted once it was: the last button is left out of the loop."
  }
 ]

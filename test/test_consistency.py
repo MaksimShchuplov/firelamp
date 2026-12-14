@@ -247,13 +247,81 @@ def test_the_fire_random_sequence_is_still_stirred_on_core_0():
     # brighter, leans to one side and can repeat itself (config.h FIRE_RNG_STIR_MS).
     src = (_ROOT / "src" / "fire.cpp").read_text(encoding="utf-8")
     body = src[src.index("void fireEffect()"):]
-    body = body[:body.index("// 2. Upward convection")]
+    body = body[:body.index("// Render with temporal blend.")]
     assert "esp_random() % (uint32_t)(ROWS * COLUMNS)" in body
-    assert "FIRE_RNG_STIR_MS" in body and "FIRE_RNG_STIR_DRAWS" in body
-    loop = body[body.index("// 1. Cooling"):]
-    assert loop.index("y * COLUMNS + x == stirAt") < loop.index("random8(cmax)")
+    assert "FIRE_RNG_STIR_MS" in body
+    assert "fireStep(heat, coolSnap, windDir, sparking, stirAt, rng);" in body
+    step = (_ROOT / "src" / "fire_math.h").read_text(encoding="utf-8")
+    step = step[step.index("inline void fireStep("):]
+    loop = step[:step.index("convectHeat(")]
+    assert loop.index("y * COLUMNS + x == stirAt") < loop.index("k < FIRE_RNG_STIR_DRAWS; k++) (void)rng.byte();") \
+        < loop.index("rng.below(cmax)")
     assert "#define FIRE_RNG_STIR_MS            5000" in _CONFIG
     assert "#define FIRE_RNG_STIR_DRAWS         40" in _CONFIG
+
+
+def test_the_first_fire_still_draws_from_random8_and_the_second_never_does():
+    # FX_FIRE's look includes random8()'s sequence, and fireStep() is held to the
+    # old statements natively only on a source that maps to random8() like this.
+    # FX_FIRE_TONGUES must leave that sequence and FX_FIRE's flames alone.
+    fire = (_ROOT / "src" / "fire.cpp").read_text(encoding="utf-8")
+    lcg = fire[fire.index("struct Lcg8 {"):fire.index("};", fire.index("struct Lcg8 {"))]
+    assert "uint8_t byte()                          { return random8(); }" in lcg
+    assert "uint8_t below(uint8_t lim)              { return random8(lim); }" in lcg
+    assert "uint8_t between(uint8_t lo, uint8_t hi) { return random8(lo, hi); }" in lcg
+    wind = fire[fire.index("void updateWind() {"):fire.index("void recalcCooling()")]
+    assert re.search(r"if \(millis\(\) - lastWindChange > WIND_CHANGE_INTERVAL\) \{\s*Lcg8 rng;\s*"
+                     r"windRetarget\(windTarget, rng\);\s*lastWindChange = millis\(\);\s*\}\s*"
+                     r"windEase\(windDir, windTarget\);", wind)
+    # LEDTask still runs FX_FIRE's wind under every effect, so its draws from
+    # random8() do not depend on the effect selected.
+    main = (_ROOT / "src" / "main.cpp").read_text(encoding="utf-8")
+    loop = main[main.index("static void ledTask(void *)"):]
+    assert loop.index("updateWind();") < loop.index("fireEffect();")
+    body = fire[fire.index("void fireEffect()"):]
+    tongue_branch = body[body.index("if (fx == FX_FIRE_TONGUES) {"):]
+    tongue_branch = tongue_branch[:tongue_branch.index("} else {")]
+    assert "field = fireTonguesStep(coolSnap, sparking);" in tongue_branch
+    assert not re.search(r"random8|esp_random|\bheat\b|windDir", tongue_branch)
+    tongues = re.sub(r"//[^\n]*", "", (_ROOT / "src" / "fire_tongues.cpp").read_text(encoding="utf-8"))
+    shared = r"\brandom(8|16)\b|\bleds|\bwindDir\b|\bwindTarget\b|\blastWindChange\b|\bheat\b|FastLED"
+    assert not re.search(shared, tongues), \
+        "fire_tongues.cpp must keep to its own flames, gust and random source"
+    # The step itself sees only what it is passed: no globals, no FastLED.
+    step = re.sub(r"//[^\n]*", "", (_ROOT / "src" / "tongue_fire.h").read_text(encoding="utf-8"))
+    assert re.findall(r'#include "([^"]+)"', step) == ["config.h", "fire_math.h"]
+    assert not re.search(r"\brandom(8|16)\b|FastLED|\bLcg8\b|millis|esp_random", step)
+    assert "s_rng.x = Xoshiro128::seeded(esp_random(), esp_random(), esp_random(), esp_random());" in tongues
+    # The Sparking slider goes in as it is (the step has its own mapping), and the
+    # gust is the step's own; FX_FIRE's call stays fireStep() on random8().
+    assert "tongueFireStep(s_heat, coolSnap, sparking, s_state, s_rng);" in tongues
+    assert "tongueGustRetarget(s_state, s_rng);" in tongues
+    assert "WIND_CHANGE_INTERVAL" in tongues
+    # Its cooling ceilings: the same per-row draws as FX_FIRE's, mapped its own way,
+    # written on Core 1 into an atomic array that only fx 4 reads.
+    cool = fire[fire.index("void recalcCooling()"):fire.index("void updatePowerCalc()")]
+    assert re.search(r"const uint32_t draw = band\.lo \+ esp_random\(\) % \(uint32_t\)\(band\.hi - band\.lo\);\s*"
+                     r"coolMax\[y\]\s*= coolMaxFor\(draw\);\s*tongueCoolMax\[y\] = tongueCoolMaxFor\(draw\);", cool)
+    globals_h = (_ROOT / "src" / "globals.h").read_text(encoding="utf-8")
+    assert "extern std::atomic<uint8_t> tongueCoolMax[ROWS];" in globals_h
+    assert "const std::atomic<uint8_t> *cool = (fx == FX_FIRE_TONGUES) ? tongueCoolMax : coolMax;" in body
+    assert "fireStep(heat, coolSnap, windDir, sparking, stirAt, rng);" in body
+
+
+def test_both_fires_are_serial_frames_and_show_the_flame_sliders():
+    # A fire advances one step per frame; rendered during the show it would run
+    # faster. The web UI hides the flame sliders for every effect not in its list.
+    stats = (_ROOT / "src" / "frame_stats.h").read_text(encoding="utf-8")
+    assert "return fxSlot < FX_COUNT && fxSlot != FX_FIRE && fxSlot != FX_FIRE_TONGUES;" in stats
+    fires = [_define("FX_FIRE"), _define("FX_FIRE_TONGUES")]
+    m = re.search(r"^const FIRE_EFFECTS = \[([\d, ]+)\];", _GLOBALS, re.M)
+    assert m and [int(v) for v in m.group(1).split(",")] == fires, "globals.js: FIRE_EFFECTS != the two fires"
+    assert "document.body.classList.toggle('nofire', !FIRE_EFFECTS.includes(n));" in _STATE
+    dispatch = _fire_effect_body()
+    assert "if (fx != FX_FIRE && fx != FX_FIRE_TONGUES) {" in dispatch
+    # Separate flames: at Blend 0 the one fire's picture must not freeze under the other.
+    assert re.search(r"static uint8_t lastFire = FX_FIRE;\s*if \(fx != lastFire\) fireFrames = 0;\s*lastFire = fx;",
+                     dispatch)
 
 
 def test_the_page_opened_by_another_name_redirects_to_the_lamp_ip():
@@ -393,7 +461,8 @@ def test_boot_rollback_stays_armed():
 def test_effect_count_mirrors_config():
     n = _define("FX_COUNT")
     ids = re.findall(r"id=fx(\d+) data-fx=(\d+)", _HTML)
-    assert [int(a) for a, _ in ids] == list(range(n)), "index.html: fx buttons != FX_COUNT %d" % n
+    # In any order on the page (the second fire sits next to the first), each once.
+    assert sorted(int(a) for a, _ in ids) == list(range(n)), "index.html: fx buttons != FX_COUNT %d" % n
     assert all(a == b for a, b in ids), "index.html: fx id and data-fx disagree"
     m = re.search(r"^const EFFECT_COUNT = (\d+);", _GLOBALS, re.M)
     assert m and int(m.group(1)) == n, "globals.js: EFFECT_COUNT != FX_COUNT %d" % n
@@ -806,7 +875,8 @@ def test_every_frame_the_fire_does_not_draw_restarts_its_warm_up():
         assert block is not None, "an early return outside a branch skips the fire step for good"
         assert re.search(r"\bfireFrames\s*=\s*0;", block), \
             "fireEffect(): a branch returning before the fire step does not reset fireFrames:\n" + block[:200]
-    for renderer in ("clearFrame()", "lavaEffect()", "auroraEffect()", "firefliesEffect()"):
+    for renderer in ("clearFrame()", "lavaEffect()", "auroraEffect()", "firefliesEffect()",
+                     "fireTonguesStep(coolSnap, sparking)"):
         assert renderer in body[:step], renderer
 
 
@@ -952,7 +1022,7 @@ def test_a_serial_frame_is_shown_by_led_task_itself_without_a_hand_off():
 def test_the_strip_is_registered_as_leds_out_and_rendered_as_leds():
     registered = re.findall(r"FastLED\.addLeds<[^>]*>\((\w+),", _code("main.cpp") + _code("boot.cpp"))
     assert registered == ["ledsOut", "ledsOut"], registered
-    for name in ("fire.cpp", "lava.cpp", "aurora.cpp", "fireflies.cpp"):
+    for name in ("fire.cpp", "fire_tongues.cpp", "lava.cpp", "aurora.cpp", "fireflies.cpp"):
         code = _code(name)
         uses = [line.strip() for line in code.splitlines() if "ledsOut" in line]
         assert all("calculate_unscaled_power_mW(ledsOut, NUM_LEDS)" in u for u in uses), \

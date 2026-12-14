@@ -6,6 +6,7 @@
 #endif
 #include "globals.h"
 #include "fire_math.h"
+#include "tongue_fire.h"
 
 // =============================================================================
 //  PALETTE — heat LUT (red → orange → white-hot), double-buffered
@@ -70,16 +71,23 @@ void setBright(int v) {
 //  FIRE SIMULATION
 // =============================================================================
 
+// FastLED's random8() as the fire's random source (fire_math.h). FX_FIRE's look
+// includes this generator's sequence: do not swap it for a better one here.
+struct Lcg8 {
+    uint8_t byte()                          { return random8(); }
+    uint8_t below(uint8_t lim)              { return random8(lim); }
+    uint8_t between(uint8_t lo, uint8_t hi) { return random8(lo, hi); }
+};
+
+// FX_FIRE's wind. It runs under every effect, as it always has, so the draws it
+// takes from random8() do not depend on which effect is selected.
 void updateWind() {
     if (millis() - lastWindChange > WIND_CHANGE_INTERVAL) {
-        for (int y = 0; y < ROWS; y++)
-            windTarget[y] = (random8(100) < WIND_PULSE_PROBABILITY)
-                ? (float)((int)random8(2 * WIND_MAX_STRENGTH + 1) - WIND_MAX_STRENGTH)
-                : 0.0f;
+        Lcg8 rng;
+        windRetarget(windTarget, rng);
         lastWindChange = millis();
     }
-    for (int y = 0; y < ROWS; y++)
-        windDir[y] += (windTarget[y] - windDir[y]) * WIND_LERP_ALPHA;
+    windEase(windDir, windTarget);
 }
 
 // Called from Core 1 only (network handlers). Not reentrant.
@@ -87,8 +95,12 @@ void recalcCooling() {
     const CoolBand band = coolBand(uiCooling);   // snapshot atomic once — prevents lo/hi split if Core 1 updates mid-loop
     // The hardware RNG, not FastLED's random8(): that one updates a single global
     // seed with a plain read-modify-write, and Core 0 draws from it every frame.
-    for (int y = 0; y < ROWS; y++)
-        coolMax[y] = coolMaxFor(band.lo + esp_random() % (uint32_t)(band.hi - band.lo));
+    // One draw per row for both fires: the tongues map it to their own ceiling.
+    for (int y = 0; y < ROWS; y++) {
+        const uint32_t draw = band.lo + esp_random() % (uint32_t)(band.hi - band.lo);
+        coolMax[y]       = coolMaxFor(draw);
+        tongueCoolMax[y] = tongueCoolMaxFor(draw);
+    }
 }
 
 void updatePowerCalc() {
@@ -175,7 +187,7 @@ void fireEffect() {
     // state below just pauses, so switching back resumes the same flames, and
     // every renderer nblends into leds[], which cross-fades the switch.
     const uint8_t fx = uiFx.load(std::memory_order_relaxed);
-    if (fx != FX_FIRE) {
+    if (fx != FX_FIRE && fx != FX_FIRE_TONGUES) {
         fireFrames = 0;
         if      (fx == FX_AURORA)    auroraEffect();
         else if (fx == FX_FIREFLIES) firefliesEffect();
@@ -185,62 +197,42 @@ void fireEffect() {
         return;
     }
 
-    // See FIRE_RNG_STIR_MS (config.h): this restores how the fire's random
-    // sequence was disturbed before recalcCooling() left random8().
-    static uint32_t lastStir = 0;
-    int stirAt = -1;
-    if (millis() - lastStir > FIRE_RNG_STIR_MS) {
-        stirAt = (int)(esp_random() % (uint32_t)(ROWS * COLUMNS));
-        lastStir = millis();
-    }
+    // The two fires keep separate flames, so a frame one of them drew is, for
+    // the other, a frame it did not draw: see fireBlendStep().
+    static uint8_t lastFire = FX_FIRE;
+    if (fx != lastFire) fireFrames = 0;
+    lastFire = fx;
 
-    // 1. Cooling — snapshot atomic array once with relaxed order to avoid 40 seq_cst loads (memw on LX7) in the inner loop
+    // Snapshot the atomics once, relaxed: avoids 40 + 20 seq_cst loads (memw on LX7) in the inner loops.
+    const std::atomic<uint8_t> *cool = (fx == FX_FIRE_TONGUES) ? tongueCoolMax : coolMax;
     uint8_t coolSnap[ROWS];
-    for (int y = 0; y < ROWS; y++) coolSnap[y] = coolMax[y].load(std::memory_order_relaxed);
-    for (int y = 0; y < ROWS; y++) {
-        const uint8_t cmax = coolSnap[y];
-        for (int x = 0; x < COLUMNS; x++) {
-            if (y * COLUMNS + x == stirAt)
-                for (int k = 0; k < FIRE_RNG_STIR_DRAWS; k++) (void)random8();
-            heat[y][x] = qsub8(heat[y][x], random8(cmax));
-        }
-    }
-
-    // 2. Upward convection with wind
-    for (int y = ROWS - 1; y > 0; y--) {
-        const int wind = (int)lroundf(windDir[y]);
-        // At y==1 the source row y-2 is below the grid; clamp it to y-1 (edge-clamp
-        // boundary handling). This makes row 1 a full-intensity copy of row 0, which
-        // is the long-standing tuned behaviour the default cooling/sparking values
-        // were dialled in against — do not "normalise" it to a partial blend without
-        // re-tuning and eyeballing the base of the fire on hardware.
-        const int y1   = y - 1, y2 = (y >= 2) ? y - 2 : 0;
-        for (int x = 0; x < COLUMNS; x++) {
-            int nx = x + wind;
-            if (nx >= COLUMNS) nx -= COLUMNS;
-            else if (nx < 0)   nx += COLUMNS;
-            heat[y][x] = convectHeat(heat[y1][nx], heat[y2][nx]);
-        }
-    }
-
-    // 3. Ignite sparks at the base
-    // Snapshot atomics once — avoids 20 + 800 seq_cst loads (memw on LX7) per frame.
+    for (int y = 0; y < ROWS; y++) coolSnap[y] = cool[y].load(std::memory_order_relaxed);
     const uint8_t sparking = uiSparking.load(std::memory_order_relaxed);
-    for (int x = 0; x < COLUMNS; x++) {
-        if (random8() < sparking) {
-            uint8_t y = random8(SPARK_BASE_ROWS);
-            heat[y][x] = qadd8(heat[y][x], random8(SPARK_INTENSITY - SPARK_MIN_VARIANCE, SPARK_INTENSITY));
+
+    const uint8_t (*field)[COLUMNS] = heat;
+    if (fx == FX_FIRE_TONGUES) {
+        field = fireTonguesStep(coolSnap, sparking);
+    } else {
+        // See FIRE_RNG_STIR_MS (config.h): this restores how the fire's random
+        // sequence was disturbed before recalcCooling() left random8().
+        static uint32_t lastStir = 0;
+        int stirAt = FIRE_NO_STIR;
+        if (millis() - lastStir > FIRE_RNG_STIR_MS) {
+            stirAt = (int)(esp_random() % (uint32_t)(ROWS * COLUMNS));
+            lastStir = millis();
         }
+        Lcg8 rng;
+        fireStep(heat, coolSnap, windDir, sparking, stirAt, rng);
     }
 
-    // 4. Render with temporal blend.
+    // Render with temporal blend.
     // Snapshot activePal once — a mid-frame flip must not split palette reads.
     const CRGB    *pal   = heatPalette[activePal.load(std::memory_order_acquire) & 1];
     const uint8_t  blend = fireBlendStep(uiBlend.load(std::memory_order_relaxed), fireFrames);
     for (int y = 0; y < ROWS; y++) {
         const uint16_t base = (uint16_t)(ROWS - 1 - y) * COLUMNS;
         for (int x = 0; x < COLUMNS; x++)
-            nblend(leds[base + x], pal[heat[y][x]], blend);
+            nblend(leds[base + x], pal[field[y][x]], blend);
     }
 
     if (millis() - lastPowerCalc > POWER_CALC_INTERVAL_MS)

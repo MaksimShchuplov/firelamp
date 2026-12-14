@@ -103,6 +103,115 @@ inline uint8_t convectHeat(uint8_t below, uint8_t twoBelow) {
     return (uint8_t)(((uint16_t)below * 154 + (uint16_t)twoBelow * 102) >> 8);
 }
 
+inline uint8_t addSat8(uint8_t a, uint8_t b) {
+    const unsigned v = (unsigned)a + b;
+    return (uint8_t)(v > 255 ? 255 : v);
+}
+
+inline uint8_t subSat8(uint8_t a, uint8_t b) {
+    const int v = (int)a - b;
+    return (uint8_t)(v < 0 ? 0 : v);
+}
+
+// ---- FX_FIRE's step ----------------------------------------------------------
+// windRetarget() and fireStep() take their randomness from `Rng`:
+//   uint8_t byte()                          0..255
+//   uint8_t below(uint8_t lim)              0..lim-1, 0 for lim 0
+//   uint8_t between(uint8_t lo, uint8_t hi) lo..hi-1
+// FX_FIRE passes FastLED's random8() in these three forms (fire.cpp), and the
+// order and number of its draws below is part of how that fire looks: the
+// native tests hold both functions to the statements they replaced, frame by
+// frame. It is a template so that those tests can pass a copy of FastLED's
+// generator. FX_FIRE_TONGUES has a step of its own (tongue_fire.h).
+
+typedef uint8_t HeatField[ROWS][COLUMNS];
+
+constexpr int FIRE_NO_STIR = -1;
+
+template <typename Rng>
+inline void windRetarget(float windTarget[ROWS], Rng &rng) {
+    for (int y = 0; y < ROWS; y++)
+        windTarget[y] = (rng.below(100) < WIND_PULSE_PROBABILITY)
+            ? (float)((int)rng.below(2 * WIND_MAX_STRENGTH + 1) - WIND_MAX_STRENGTH)
+            : 0.0f;
+}
+
+inline void windEase(float windDir[ROWS], const float windTarget[ROWS]) {
+    for (int y = 0; y < ROWS; y++)
+        windDir[y] += (windTarget[y] - windDir[y]) * WIND_LERP_ALPHA;
+}
+
+// One frame of the simulation: cooling, convection, sparks. stirAt is the cell
+// (y * COLUMNS + x) before whose cooling draw FIRE_RNG_STIR_DRAWS values are
+// discarded (see FIRE_RNG_STIR_MS, config.h), or FIRE_NO_STIR.
+// always_inline: left to itself the compiler makes this a function of six
+// arguments, and FX_FIRE's cooling loop then keeps its pointers on the stack
+// across each random8() call: four instructions more per cell than the loop had
+// inside fireEffect(), on a render whose length sets that fire's speed.
+template <typename Rng>
+__attribute__((always_inline)) inline void fireStep(HeatField heat, const uint8_t coolMax[ROWS], const float windDir[ROWS],
+                     uint8_t sparking, int stirAt, Rng &rng) {
+    uint8_t *cell = &heat[0][0];
+    for (int y = 0; y < ROWS; y++) {
+        const uint8_t cmax = coolMax[y];
+        for (int x = 0; x < COLUMNS; x++, cell++) {
+            if (y * COLUMNS + x == stirAt)
+                for (int k = 0; k < FIRE_RNG_STIR_DRAWS; k++) (void)rng.byte();
+            *cell = subSat8(*cell, rng.below(cmax));
+        }
+    }
+
+    for (int y = ROWS - 1; y > 0; y--) {
+        const int wind = (int)lroundf(windDir[y]);
+        // At y==1 the source row y-2 is below the grid; clamp it to y-1 (edge-clamp
+        // boundary handling). This makes row 1 a full-intensity copy of row 0, which
+        // is the long-standing tuned behaviour the default cooling/sparking values
+        // were dialled in against — do not "normalise" it to a partial blend without
+        // re-tuning and eyeballing the base of the fire on hardware.
+        const int y1   = y - 1, y2 = (y >= 2) ? y - 2 : 0;
+        for (int x = 0; x < COLUMNS; x++) {
+            int nx = x + wind;
+            if (nx >= COLUMNS) nx -= COLUMNS;
+            else if (nx < 0)   nx += COLUMNS;
+            heat[y][x] = convectHeat(heat[y1][nx], heat[y2][nx]);
+        }
+    }
+
+    for (int x = 0; x < COLUMNS; x++) {
+        if (rng.byte() < sparking) {
+            const uint8_t y = rng.below(SPARK_BASE_ROWS);
+            heat[y][x] = addSat8(heat[y][x], rng.between(SPARK_INTENSITY - SPARK_MIN_VARIANCE, SPARK_INTENSITY));
+        }
+    }
+}
+
+// xoshiro128** (Blackman, Vigna): 32-bit operations only, period 2^128 - 1, no
+// lattice between successive draws. The state must not be all zero. FX_FIRE_TONGUES
+// draws from it (TongueBytes, tongue_fire.h), never from FX_FIRE's random8().
+struct Xoshiro128 {
+    uint32_t s[4];
+
+    static Xoshiro128 seeded(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+        if ((a | b | c | d) == 0) a = 1;
+        return {{a, b, c, d}};
+    }
+
+    uint32_t next() {
+        const uint32_t result = rotl(s[1] * 5, 7) * 9;
+        const uint32_t t = s[1] << 9;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = rotl(s[3], 11);
+        return result;
+    }
+
+private:
+    static uint32_t rotl(uint32_t x, int k) { return (x << k) | (x >> (32 - k)); }
+};
+
 // Per-row cooling: each row draws from [lo, hi) around the Cooling setting.
 // hi - lo >= COOLING_VARIANCE > 0 for every setting, so a modulo by it is safe.
 struct CoolBand { uint8_t lo, hi; };

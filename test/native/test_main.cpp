@@ -24,6 +24,9 @@
 
 #include "../../src/ota_utils.h"
 
+#include "fire_model.h"
+#include "tongue_fire_frozen.h"
+
 void setUp()    {}
 void tearDown() {}
 
@@ -380,13 +383,6 @@ void test_overlay_bars_look_unchanged_at_default_contrast() {
 
 // --- Blend 0 warm-up ---------------------------------------------------------
 
-// FastLED 3.9.4 nblend for one channel: 0 returns at once, 255 copies.
-static uint8_t nblendChannel(uint8_t a, uint8_t b, uint8_t amt) {
-    if (amt == 0)   return a;
-    if (amt == 255) return b;
-    return (uint8_t)(((int)a * 256 + b + ((int)b - (int)a) * amt) >> 8);
-}
-
 void test_effective_blend_lifts_only_blend_zero_and_only_during_warm_up() {
     TEST_ASSERT_EQUAL_UINT8(BLEND_DEFAULT, effectiveBlend(0, 0));
     TEST_ASSERT_EQUAL_UINT8(BLEND_DEFAULT, effectiveBlend(0, FIRE_WARMUP_FRAMES - 1));
@@ -440,6 +436,296 @@ void test_blend_zero_replaces_the_overlay_frame_then_freezes_the_flames() {
     TEST_ASSERT_EQUAL_UINT8(frozen.b, px.b);
     frames = 0;
     TEST_ASSERT_EQUAL_UINT8(BLEND_DEFAULT, fireBlendStep(0, frames));
+}
+
+// --- The fire step for either random source (fireStep, windRetarget) -----------
+
+// FX_FIRE as fire.cpp had it before fireStep() existed: updateWind() and steps
+// 1-3 of fireEffect(), statement for statement, on FastLED's random8(), qsub8()
+// and qadd8(). This is the reference FX_FIRE must keep matching; it is not to
+// be edited along with fire_math.h.
+struct FireBeforeTheSplit {
+    FastLedRandom fl;
+    uint8_t  heat[ROWS][COLUMNS] = {};
+    float    windDir[ROWS] = {}, windTarget[ROWS] = {};
+    uint32_t lastWindChange = 0;
+
+    void updateWind(uint32_t now) {
+        if (now - lastWindChange > WIND_CHANGE_INTERVAL) {
+            for (int y = 0; y < ROWS; y++)
+                windTarget[y] = (fl.random8(100) < WIND_PULSE_PROBABILITY)
+                    ? (float)((int)fl.random8(2 * WIND_MAX_STRENGTH + 1) - WIND_MAX_STRENGTH)
+                    : 0.0f;
+            lastWindChange = now;
+        }
+        for (int y = 0; y < ROWS; y++)
+            windDir[y] += (windTarget[y] - windDir[y]) * WIND_LERP_ALPHA;
+    }
+
+    void step(const uint8_t coolSnap[ROWS], uint8_t sparking, int stirAt) {
+        for (int y = 0; y < ROWS; y++) {
+            const uint8_t cmax = coolSnap[y];
+            for (int x = 0; x < COLUMNS; x++) {
+                if (y * COLUMNS + x == stirAt)
+                    for (int k = 0; k < FIRE_RNG_STIR_DRAWS; k++) (void)fl.random8();
+                heat[y][x] = qsub8(heat[y][x], fl.random8(cmax));
+            }
+        }
+        for (int y = ROWS - 1; y > 0; y--) {
+            const int wind = (int)lroundf(windDir[y]);
+            const int y1   = y - 1, y2 = (y >= 2) ? y - 2 : 0;
+            for (int x = 0; x < COLUMNS; x++) {
+                int nx = x + wind;
+                if (nx >= COLUMNS) nx -= COLUMNS;
+                else if (nx < 0)   nx += COLUMNS;
+                heat[y][x] = convectHeat(heat[y1][nx], heat[y2][nx]);
+            }
+        }
+        for (int x = 0; x < COLUMNS; x++) {
+            if (fl.random8() < sparking) {
+                uint8_t y = fl.random8(SPARK_BASE_ROWS);
+                heat[y][x] = qadd8(heat[y][x], fl.random8(SPARK_INTENSITY - SPARK_MIN_VARIANCE, SPARK_INTENSITY));
+            }
+        }
+    }
+};
+
+void test_fire_step_on_random8_is_the_fire_it_replaced_bit_for_bit() {
+    // Every setting of cooling and sparking the sliders reach, a stir at every
+    // kind of cell (first, last, any), and frames that run a tick late.
+    const uint8_t coolings[]  = {COOLING_DEFAULT, COOLING_MIN, COOLING_MAX, 90};
+    const uint8_t sparkings[] = {SPARKING_DEFAULT, SPARKING_MAX, SPARKING_MIN, 120};
+    long compared = 0, mismatches = 0, stirs = 0;
+    for (uint16_t seed : {(uint16_t)1337, (uint16_t)0, (uint16_t)54321}) {
+        FireBeforeTheSplit was;
+        was.fl.seed = seed;
+        FastLedRandom fl;
+        fl.seed = seed;
+        Lcg8      rng{fl};
+        HeatField heat = {};
+        float     windDir[ROWS] = {}, windTarget[ROWS] = {};
+        uint8_t   coolSnap[ROWS];
+        uint32_t  ms = 0, lastWind = 0, lastStir = 0, lastCool = 0;
+        Xoshiro128 hw = Xoshiro128::seeded(seed, 1, 2, 3);
+        int segment = 0;
+        bool profile = false;
+        for (int f = 0; f < 5000; f++) {
+            if (!profile || ms - lastCool > COOLING_RECALC_INTERVAL_MS) {
+                const CoolBand band = coolBand(coolings[segment % 4]);
+                for (int y = 0; y < ROWS; y++) coolSnap[y] = coolMaxFor(band.lo + hw.next() % (uint32_t)(band.hi - band.lo));
+                lastCool = ms;
+                profile = true;
+                segment++;
+            }
+            const uint8_t sparking = sparkings[(f / 700) % 4];
+            int stirAt = FIRE_NO_STIR;
+            if (ms - lastStir > FIRE_RNG_STIR_MS) {
+                stirAt = (stirs % 3 == 0) ? 0 : (stirs % 3 == 1) ? ROWS * COLUMNS - 1 : (int)(hw.next() % (uint32_t)(ROWS * COLUMNS));
+                lastStir = ms;
+                stirs++;
+            }
+
+            was.updateWind(ms);
+            was.step(coolSnap, sparking, stirAt);
+
+            if (ms - lastWind > WIND_CHANGE_INTERVAL) { windRetarget(windTarget, rng); lastWind = ms; }
+            windEase(windDir, windTarget);
+            fireStep(heat, coolSnap, windDir, sparking, stirAt, rng);
+
+            compared++;
+            if (memcmp(heat, was.heat, sizeof(heat)) || memcmp(windDir, was.windDir, sizeof(windDir))
+                || memcmp(windTarget, was.windTarget, sizeof(windTarget)) || fl.seed != was.fl.seed)
+                mismatches++;
+            ms += FIRE_MODEL_FRAME_MS + (hw.next() % 77 == 0);
+        }
+        // The run did something: a fire is burning and the wind has blown.
+        int lit = 0, windy = 0;
+        for (int y = 0; y < ROWS; y++) {
+            windy += windDir[y] != 0.0f;
+            for (int x = 0; x < COLUMNS; x++) lit += heat[y][x] > 0;
+        }
+        TEST_ASSERT_GREATER_THAN(100, lit);
+        TEST_ASSERT_GREATER_THAN(5, windy);
+    }
+    TEST_ASSERT_EQUAL(15000, compared);
+    TEST_ASSERT_GREATER_THAN(60, stirs);
+    TEST_ASSERT_EQUAL(0, mismatches);
+}
+
+void test_fire_step_discards_the_stir_draws_before_that_cell_and_nowhere_else() {
+    // The stir is FIRE_RNG_STIR_DRAWS extra draws: the sequence after the frame
+    // is that many values further on, whichever cell it lands on.
+    const uint8_t coolSnap[ROWS] = {};   // below(0) still takes a draw, as random8(0) does
+    const float   still[ROWS] = {};
+    for (int stirAt : {FIRE_NO_STIR, 0, 377, ROWS * COLUMNS - 1, ROWS * COLUMNS}) {
+        FastLedRandom fl, plain;
+        Lcg8 rng{fl};
+        HeatField heat = {};
+        fireStep(heat, coolSnap, still, 0, stirAt, rng);
+        const bool stirs = stirAt >= 0 && stirAt < ROWS * COLUMNS;
+        for (int i = 0; i < ROWS * COLUMNS + COLUMNS + (stirs ? FIRE_RNG_STIR_DRAWS : 0); i++) plain.random8();
+        TEST_ASSERT_EQUAL_UINT16(plain.seed, fl.seed);
+    }
+}
+
+void test_xoshiro128_is_the_published_generator() {
+    // xoshiro128** from state {1, 2, 3, 4}: the reference implementation's output.
+    Xoshiro128 rng = Xoshiro128::seeded(1, 2, 3, 4);
+    const uint32_t expected[] = {11520u, 0u, 5927040u, 70819200u, 2031721883u,
+                                 1637235492u, 1287239034u, 3734860849u, 3729100597u, 4258142804u};
+    for (uint32_t want : expected) TEST_ASSERT_EQUAL_UINT32(want, rng.next());
+    // An all-zero state would return zero for ever.
+    Xoshiro128 zero = Xoshiro128::seeded(0, 0, 0, 0);
+    uint32_t any = 0;
+    for (int i = 0; i < 8; i++) any |= zero.next();
+    TEST_ASSERT_NOT_EQUAL(0, any);
+}
+
+static FireLook averageLook(bool tongues, int seeds, long frames, uint8_t sparking = SPARKING_DEFAULT) {
+    FireLook sum;
+    for (int s = 0; s < seeds; s++) {
+        FireLook one;
+        if (tongues) {
+            TongueModel model(Xoshiro128::seeded(0x1234567u + s, 0x89ABCDEFu, 0x0F1E2D3Cu, 0x4B5A6978u * (s + 1)), 100 + s);
+            model.sparking = sparking;
+            one = fireLook(model, 400, frames);
+        } else {
+            FastLedRandom fl;
+            fl.seed = (uint16_t)(1337 + 7919 * s);
+            Lcg8 rng{fl};
+            FireModel<Lcg8> model(rng, 100 + s, true);
+            model.sparking = sparking;
+            one = fireLook(model, 400, frames);
+        }
+        sum.mean         += one.mean / seeds;
+        sum.columnSpread += one.columnSpread / seeds;
+        sum.nyquist      += one.nyquist / seeds;
+        sum.checker      += one.checker / seeds;
+        sum.nyquistBase  += one.nyquistBase / seeds;
+        sum.checkerBase  += one.checkerBase / seeds;
+        sum.change       += one.change / seeds;
+        sum.rough        += one.rough / seeds;
+        sum.roughBase    += one.roughBase / seeds;
+        sum.height       += one.height / seeds;
+        sum.combBed      += one.combBed / seeds;
+        sum.darkBed      += one.darkBed / seeds;
+    }
+    return sum;
+}
+
+void test_tongue_step_is_the_studied_model_bit_for_bit() {
+    // tongueFireStep() against the frozen variant Z, both on the same generator
+    // from the same state, compared after every frame: heat, profile, gust and
+    // generator. Every cooling and sparking extreme (and the bed's knee at 25),
+    // gusts of both signs, eased and fractional, and whole-column ones.
+    const uint8_t coolings[]  = {COOLING_DEFAULT, COOLING_MIN, COOLING_MAX, 90};
+    const uint8_t sparkings[] = {SPARKING_DEFAULT, SPARKING_MAX, SPARKING_MIN, 24, 25, 120, 1};
+    const int16_t forced[]    = {TONGUE_GUST_MAX, -TONGUE_GUST_MAX, 0};
+    long compared = 0, mismatches = 0, burning = 0, leftward = 0, rightward = 0;
+    for (uint32_t seed : {1u, 0xBADC0DEu, 77777u}) {
+        TongueBytes rng;
+        rng.x = Xoshiro128::seeded(seed, 11, 22, 33);
+        frozen::TfBytes was;
+        was.x = rng.x;
+        TongueFireState state;
+        frozen::TongueFireState model;
+        Xoshiro128 hw = Xoshiro128::seeded(seed, 5, 6, 7);
+        HeatField heat = {}, modelHeat = {};
+        uint8_t coolSnap[ROWS], modelCool[ROWS];
+        for (int f = 0; f < 5000; f++) {
+            if (f % 200 == 0) {
+                const CoolBand band = coolBand(coolings[(f / 200) % 4]);
+                for (int y = 0; y < ROWS; y++) {
+                    const uint32_t draw = band.lo + hw.next() % (uint32_t)(band.hi - band.lo);
+                    coolSnap[y]  = tongueCoolMaxFor(draw);
+                    modelCool[y] = frozen::tfCoolMax(draw);
+                }
+            }
+            if (f % 77 == 0) { tongueGustRetarget(state, rng); frozen::tfWindRetarget(model, was); }
+            if (f % 1000 == 500) state.gustTarget = model.gustTarget = forced[(f / 1000) % 3];
+            const uint8_t sparking = sparkings[(f / 300) % 7];
+            tongueFireStep(heat, coolSnap, sparking, state, rng);
+            frozen::tongueFireStep(modelHeat, modelCool, sparking, model, was);
+            int lit = 0;
+            for (int y = 0; y < ROWS; y++) for (int x = 0; x < COLUMNS; x++) lit += heat[y][x] > 0;
+            burning   += lit > 100;
+            leftward  += state.gust < 0;
+            rightward += state.gust > 0;
+            compared++;
+            if (memcmp(heat, modelHeat, sizeof(heat)) || memcmp(coolSnap, modelCool, sizeof(coolSnap))
+                || memcmp(state.ca, model.ca, sizeof(state.ca)) || memcmp(state.cb, model.cb, sizeof(state.cb))
+                || state.gust != model.gust || state.gustTarget != model.gustTarget
+                || memcmp(rng.x.s, was.x.s, sizeof(rng.x.s)) || rng.buf != was.buf || rng.left != was.left)
+                mismatches++;
+        }
+    }
+    TEST_ASSERT_EQUAL(15000, compared);
+    TEST_ASSERT_GREATER_THAN(10000, burning);
+    TEST_ASSERT_GREATER_THAN(1000, leftward);
+    TEST_ASSERT_GREATER_THAN(1000, rightward);
+    TEST_ASSERT_EQUAL(0, mismatches);
+}
+
+void test_tongue_mode_table_is_the_modulo_it_replaced() {
+    for (int k = 0; k < TONGUE_MODES; k++)
+        for (int x = 0; x < COLUMNS; x++) {
+            const int i = ((TONGUE_K_LO + k) * x) % COLUMNS;
+            TEST_ASSERT_EQUAL_INT8(frozen::TF_COS[i], TONGUE_MODE_COS[k][x]);
+            TEST_ASSERT_EQUAL_INT8(frozen::TF_SIN[i], TONGUE_MODE_SIN[k][x]);
+        }
+}
+
+void test_tongues_are_as_bright_and_as_tall_as_the_fire() {
+    // The study at defaults (variant Z against the fire, effects.md): mean
+    // luminance 44.80 / 42.90, flame height 18.24 / 18.02 rows. Here 3 seeds x
+    // 3,000 frames: one seed's sd is ~1.6 luminance and ~0.5 rows.
+    const FireLook fire = averageLook(false, 3, 3000), tongues = averageLook(true, 3, 3000);
+    TEST_ASSERT_FLOAT_WITHIN((float)(0.06 * fire.mean), (float)fire.mean, (float)tongues.mean);
+    TEST_ASSERT_FLOAT_WITHIN(1.0f, (float)fire.height, (float)tongues.height);
+    TEST_ASSERT_TRUE(tongues.change > 1.5);
+}
+
+void test_tongues_have_no_column_comb_at_the_base() {
+    // Alternating columns over the bottom 5 rows, |mean of L·(-1)^x|: 12.94 for
+    // the fire, 0.95 for the tongues in the study. Held to under a quarter.
+    const FireLook fire = averageLook(false, 3, 3000), tongues = averageLook(true, 3, 3000);
+    TEST_ASSERT_TRUE(tongues.combBed < 0.25 * fire.combBed);
+}
+
+void test_tongues_burn_on_an_ember_bed_that_goes_out_with_sparking() {
+    // Bottom 5 rows below luminance 8: ~10 % of the fire's pixels, none of the
+    // tongues' at defaults (study: 0.00 %).
+    const FireLook tongues = averageLook(true, 3, 3000);
+    TEST_ASSERT_TRUE(tongues.darkBed < 0.002);
+    // Sparking 0 feeds neither sparks nor the bed: the fire dies out.
+    TongueModel model(Xoshiro128::seeded(9, 8, 7, 6), 42);
+    for (int f = 0; f < 600; f++) model.frame();
+    model.sparking = 0;
+    for (int f = 0; f < 600; f++) model.frame();
+    int lit = 0;
+    for (int y = 0; y < ROWS; y++) for (int x = 0; x < COLUMNS; x++) lit += model.heat[y][x] > 0;
+    TEST_ASSERT_EQUAL(0, lit);
+}
+
+void test_tongue_gust_blows_both_ways_and_rests_half_the_time() {
+    TongueBytes rng;
+    rng.x = Xoshiro128::seeded(7, 7, 7, 7);
+    TongueFireState s;
+    const int steps = 2 * TONGUE_GUST_MAX / 8 + 1;
+    long count[2 * TONGUE_GUST_MAX / 8 + 1] = {}, n = 200000;
+    for (long i = 0; i < n; i++) {
+        tongueGustRetarget(s, rng);
+        TEST_ASSERT_TRUE(s.gustTarget >= -TONGUE_GUST_MAX && s.gustTarget <= TONGUE_GUST_MAX);
+        TEST_ASSERT_EQUAL(0, s.gustTarget % 8);
+        count[(s.gustTarget + TONGUE_GUST_MAX) / 8]++;
+    }
+    // A gust on ~WIND_PULSE_PROBABILITY % of the retargets (scale() of one byte,
+    // so 128 of 256: exactly half), of any strength including 0.
+    const double pulse = WIND_PULSE_PROBABILITY / 100.0;
+    for (int k = 0; k < steps; k++) {
+        const double want = (k == steps / 2) ? (1.0 - pulse) + pulse / steps : pulse / steps;
+        TEST_ASSERT_FLOAT_WITHIN(0.006f, (float)want, (float)count[k] / (float)n);
+    }
 }
 
 // =============================================================================
@@ -724,10 +1010,11 @@ void test_overlay_frames_count_toward_no_effect() {
 }
 
 void test_only_the_time_based_effects_render_during_the_show() {
-    // The fire advances one step per frame: overlapping it would shorten its
+    // Either fire advances one step per frame: overlapping it would shorten its
     // period and speed the flames up. Bars and the blank must be on the strip
     // before LEDTask goes on.
     TEST_ASSERT_FALSE(frameOverlapsShow(FX_FIRE));
+    TEST_ASSERT_FALSE(frameOverlapsShow(FX_FIRE_TONGUES));
     TEST_ASSERT_TRUE(frameOverlapsShow(FX_LAVA));
     TEST_ASSERT_TRUE(frameOverlapsShow(FX_AURORA));
     TEST_ASSERT_TRUE(frameOverlapsShow(FX_FIREFLIES));
@@ -735,7 +1022,7 @@ void test_only_the_time_based_effects_render_during_the_show() {
     TEST_ASSERT_FALSE(frameOverlapsShow(255));
     int overlapped = 0;
     for (uint8_t fx = 0; fx < FX_COUNT; fx++) overlapped += frameOverlapsShow(fx);
-    TEST_ASSERT_EQUAL_INT(FX_COUNT - 1, overlapped);
+    TEST_ASSERT_EQUAL_INT(FX_COUNT - 2, overlapped);
 }
 
 void test_restart_blank_is_acknowledged_only_after_black_frames_in_a_row() {
@@ -788,7 +1075,7 @@ static std::string sendOne(FrameHandOff &h, RecordingPort &port, uint8_t fxSlot)
 // on top, enough to cross a tick on a lamp whose render + show ends just
 // short of one: every such frame 1 ms longer, a fire up to 4 % slower.
 void test_a_serial_frame_is_shown_by_led_task_with_nothing_but_the_copy() {
-    for (uint8_t fxSlot : {(uint8_t)FX_FIRE, FRAME_FX_NONE}) {
+    for (uint8_t fxSlot : {(uint8_t)FX_FIRE, (uint8_t)FX_FIRE_TONGUES, FRAME_FX_NONE}) {
         FrameHandOff h;
         RecordingPort port;
         for (int i = 0; i < 5; i++)
@@ -921,7 +1208,7 @@ struct StripModel {
 };
 
 void test_hand_off_keeps_one_task_in_fastled_and_the_latch_gap_in_any_order_of_frames() {
-    const uint8_t slots[] = {FX_FIRE, FX_LAVA, FX_AURORA, FX_FIREFLIES, FRAME_FX_NONE};
+    const uint8_t slots[] = {FX_FIRE, FX_LAVA, FX_AURORA, FX_FIREFLIES, FX_FIRE_TONGUES, FRAME_FX_NONE};
     FrameHandOff h;
     StripModel   m;
     uint32_t     rnd = 12345;
@@ -929,7 +1216,7 @@ void test_hand_off_keeps_one_task_in_fastled_and_the_latch_gap_in_any_order_of_f
     for (int i = 0; i < 20000; i++) {
         rnd = rnd * 1664525u + 1013904223u;
         // Runs of one mode with single odd frames in between, as on the lamp.
-        const uint8_t fxSlot = slots[((rnd >> 24) % 7 < 5) ? (i / 37) % 5 : (rnd >> 16) % 5];
+        const uint8_t fxSlot = slots[((rnd >> 24) % 7 < 5) ? (i / 37) % 6 : (rnd >> 16) % 6];
         m.black = (rnd >> 8) % 3 != 0;
         m.now += 200 + (rnd >> 20) % 9000;   // the render, shorter and longer than a show's tail
         m.sendingSerial = !frameOverlapsShow(fxSlot);
@@ -1016,6 +1303,10 @@ void test_frame_stats_keep_one_render_average_per_effect() {
     TEST_ASSERT_EQUAL_UINT32(6000, s.renderUsFx(FX_FIREFLIES));   // and seeded, not approached from 1000
     TEST_ASSERT_EQUAL_UINT32(0, s.renderUsFx(FX_LAVA));
     TEST_ASSERT_EQUAL_UINT32(0, s.renderUsFx(FX_AURORA));
+    TEST_ASSERT_EQUAL_UINT32(0, s.renderUsFx(FX_FIRE_TONGUES));
+    // The second fire has an average of its own, apart from the first one's.
+    t = runFrames(s, t, 100, FX_FIRE_TONGUES, 1300, 24000, 1100);
+    TEST_ASSERT_EQUAL_UINT32(1300, s.renderUsFx(FX_FIRE_TONGUES));
 
     // The OTA bar: counted in the overall average, in no effect's.
     runFrames(s, t, 400, FRAME_FX_NONE, 40, 24000, 1100);
@@ -1923,8 +2214,9 @@ void test_mqtt_discovery_offers_every_effect_by_name() {
     TEST_ASSERT_EQUAL_STRING("Lava",      doc["fx_list"][FX_LAVA]);
     TEST_ASSERT_EQUAL_STRING("Aurora",    doc["fx_list"][FX_AURORA]);
     TEST_ASSERT_EQUAL_STRING("Fireflies", doc["fx_list"][FX_FIREFLIES]);
-    TEST_ASSERT_EQUAL_STRING("{{ ['Flames','Lava','Aurora','Fireflies'][value_json.fx] }}", doc["fx_val_tpl"]);
-    TEST_ASSERT_EQUAL_STRING("{\"fx\":{{ {'Flames':0,'Lava':1,'Aurora':2,'Fireflies':3}[value] }}}", doc["fx_cmd_tpl"]);
+    TEST_ASSERT_EQUAL_STRING("Tongues", doc["fx_list"][FX_FIRE_TONGUES]);
+    TEST_ASSERT_EQUAL_STRING("{{ ['Flames','Lava','Aurora','Fireflies','Tongues'][value_json.fx] }}", doc["fx_val_tpl"]);
+    TEST_ASSERT_EQUAL_STRING("{\"fx\":{{ {'Flames':0,'Lava':1,'Aurora':2,'Fireflies':3,'Tongues':4}[value] }}}", doc["fx_cmd_tpl"]);
     for (int i = 0; i < FX_COUNT; i++) {
         const std::string name = MQTT_FX_NAMES[i];
         TEST_ASSERT_EQUAL_STRING(name.c_str(), doc["fx_list"][i]);
@@ -1940,10 +2232,10 @@ void test_mqtt_discovery_fits_the_buffers() {
     const std::string longest(MQTT_TEXT_MAX, 'p');
     // A 16-character version: the shipped one is a 7-character short SHA.
     const int n = mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", longest.c_str(), "0123456789abcdef");
-    TEST_ASSERT_EQUAL(1084, n);
+    TEST_ASSERT_EQUAL(1116, n);
     TEST_ASSERT_GREATER_OR_EQUAL(100, (int)sizeof(buf) - n);
     TEST_ASSERT_GREATER_OR_EQUAL(256, (int)MQTT_BUFFER_BYTES - (int)mqttPublishBytes(strlen(DISCOVERY_TOPIC), (size_t)n));
-    TEST_ASSERT_EQUAL(683, mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", "firelamp", "abc1234"));
+    TEST_ASSERT_EQUAL(715, mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", "firelamp", "abc1234"));
 }
 
 void test_mqtt_discovery_reports_a_buffer_that_is_too_small() {
@@ -2019,6 +2311,15 @@ int main() {
     RUN_TEST(test_effective_blend_lifts_only_blend_zero_and_only_during_warm_up);
     RUN_TEST(test_fire_blend_step_is_effective_blend_then_a_saturating_count);
     RUN_TEST(test_blend_zero_replaces_the_overlay_frame_then_freezes_the_flames);
+    RUN_TEST(test_fire_step_on_random8_is_the_fire_it_replaced_bit_for_bit);
+    RUN_TEST(test_fire_step_discards_the_stir_draws_before_that_cell_and_nowhere_else);
+    RUN_TEST(test_xoshiro128_is_the_published_generator);
+    RUN_TEST(test_tongue_step_is_the_studied_model_bit_for_bit);
+    RUN_TEST(test_tongue_mode_table_is_the_modulo_it_replaced);
+    RUN_TEST(test_tongues_are_as_bright_and_as_tall_as_the_fire);
+    RUN_TEST(test_tongues_have_no_column_comb_at_the_base);
+    RUN_TEST(test_tongues_burn_on_an_ember_bed_that_goes_out_with_sparking);
+    RUN_TEST(test_tongue_gust_blows_both_ways_and_rests_half_the_time);
 
     RUN_TEST(test_mqtt_bright_only_mid);
     RUN_TEST(test_mqtt_bright_zero_does_not_update_last_b);

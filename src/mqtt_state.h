@@ -103,10 +103,10 @@ inline MqttPwAction mqttPasswordAction(const char *pw, bool brokerChanged) {
     return brokerChanged ? MqttPwAction::Clear : MqttPwAction::Keep;
 }
 
-// Effect names Home Assistant shows, indexed by fx (FX_FIRE .. FX_FIREFLIES);
+// Effect names Home Assistant shows, indexed by fx (FX_FIRE .. FX_FIRE_TONGUES);
 // the same words as the web UI's buttons. No ' " or \ in a name: they go into
 // JSON strings and Jinja literals unescaped.
-static const char *const MQTT_FX_NAMES[] = {"Flames", "Lava", "Aurora", "Fireflies"};
+static const char *const MQTT_FX_NAMES[] = {"Flames", "Lava", "Aurora", "Fireflies", "Tongues"};
 static_assert(sizeof(MQTT_FX_NAMES) / sizeof(MQTT_FX_NAMES[0]) == FX_COUNT, "one Home Assistant effect name per effect");
 
 // Home Assistant MQTT Discovery config for the lamp's light entity. prefix is the

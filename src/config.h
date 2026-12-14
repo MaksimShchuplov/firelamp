@@ -108,8 +108,32 @@
 #define FX_LAVA                 1
 #define FX_AURORA               2
 #define FX_FIREFLIES            3
-#define FX_COUNT                4
+// A second fire on flames of its own (fire_tongues.cpp, step in tongue_fire.h):
+// flames rise as distinct tongues from a glowing ember bed, with no vertical
+// stripes. Every random draw from Xoshiro128, so FX_FIRE stays bit for bit as it is.
+#define FX_FIRE_TONGUES         4
+#define FX_COUNT                5
 #define FX_DEFAULT              FX_FIRE
+
+// ---- Tongues (FX_FIRE_TONGUES; tongue_fire.h, effects.md) ----------------------
+// Tuned on the model against FX_FIRE at the defaults (study "variant Z", Dec 2026):
+// same brightness and flame height, no column comb at the base. Changing any of
+// these changes how the effect looks.
+#define TONGUE_BED_HEAT         100     // floor of row 0: a continuous ember bed (palette: red-orange)
+#define TONGUE_BED_PER_SPARK    4       // bed = min(TONGUE_BED_HEAT, 4 * Sparking): Sparking 0 still goes dark
+#define TONGUE_LOW_HEAT         130     // below this heat a cell cools faster: no red haze, sharper tips
+#define TONGUE_LOW_GAIN         6       // extra cooling = c * (TONGUE_LOW_HEAT - h) * 6 / 256 (x4 at h = 0)
+#define TONGUE_COOL_Q8          29      // a row's cooling ceiling = (draw * 29 >> 8) + COOLING_ROW_BIAS, draw from coolBand(Cooling)
+#define TONGUE_SPARK_MUL        3       // P(spark in column x) = Sparking * 3 * g(x) / 2048, g averaging 128
+#define TONGUE_SPARK_LO         120     // spark heat 120..199; both neighbours get half
+#define TONGUE_SPARK_SPAN       80
+#define TONGUE_K_LO             2       // base profile: Fourier modes k = 2..5 round the tube
+#define TONGUE_MODES            4
+#define TONGUE_COEF_MAX         60
+#define TONGUE_COEF_STEP        10
+#define TONGUE_COEF_DECAY       12      // c -= c / 12 per frame: the profile drifts back towards even
+#define TONGUE_GUST_MAX         128     // Q8 columns per row step at the top row (0.5 column per row)
+#define TONGUE_GUST_EASE        26      // Q8 per frame (~0.1, as WIND_LERP_ALPHA)
 
 // ---- Lava lamp (lava.cpp, lava_math.h) ----------------------------------------
 // Metaballs on the cylinder: each blob's field is r²/d², the wax surface sits
@@ -239,7 +263,7 @@
 #define MQTT_RECONNECT_MIN_MS   5000    // back-off base: the first attempt is immediate, and the waits after failures are 2x, 4x, ... this, up to MAX
 #define MQTT_RECONNECT_MAX_MS   60000   // exponential back-off ceiling while the broker stays down
 #define MQTT_TEXT_MAX           64      // longest broker address, username, password and topic prefix /setmqtt stores
-#define MQTT_DISCOVERY_BYTES    1280    // discovery payload buffer: 1075 B with a 64-character prefix and a 7-character version, 683 B with "firelamp" (test_mqtt_discovery_fits_the_buffers)
+#define MQTT_DISCOVERY_BYTES    1280    // discovery payload buffer: 1107 B with a 64-character prefix and a 7-character version, 715 B with "firelamp" (test_mqtt_discovery_fits_the_buffers)
 #define MQTT_BUFFER_BYTES       1536    // PubSubClient's packet buffer; the discovery publish is the largest packet and needs payload + topic + 7
 
 // ---- Fire algorithm tuning constants (magic numbers extracted) -------------

@@ -21,6 +21,7 @@ std::atomic<uint8_t> activePal{0};
 float             windDir[ROWS];
 float             windTarget[ROWS];
 std::atomic<uint8_t> coolMax[ROWS];
+std::atomic<uint8_t> tongueCoolMax[ROWS];
 uint32_t          lastWindChange = 0;
 
 WebServer   server(80);

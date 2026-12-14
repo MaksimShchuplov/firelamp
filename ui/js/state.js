@@ -33,7 +33,7 @@ function applyBlend(n) { applySlider(0, 255, $('vbl'), $('sbl'), n); }
 function applyEffect(n) {
   if (!(Number.isInteger(n) && n > 0 && n < EFFECT_COUNT)) n = 0;
   for (let i = 0; i < EFFECT_COUNT; i++) markChoice($(`fx${i}`), i === n);
-  document.body.classList.toggle('nofire', n !== 0);
+  document.body.classList.toggle('nofire', !FIRE_EFFECTS.includes(n));
 }
 function applyTheme(n) {
   for (let i = 0; i < THEME_COUNT; i++) markChoice($(`tb${i}`), i === n);

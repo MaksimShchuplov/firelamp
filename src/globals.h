@@ -32,6 +32,7 @@ extern std::atomic<uint8_t> activePal;
 extern float             windDir[ROWS];
 extern float             windTarget[ROWS];
 extern std::atomic<uint8_t> coolMax[ROWS];  // written Core 1 (recalcCooling), read Core 0
+extern std::atomic<uint8_t> tongueCoolMax[ROWS];  // FX_FIRE_TONGUES' ceilings for the same draws; written Core 1 (recalcCooling), read Core 0
 extern uint32_t          lastWindChange;  // LEDTask-only
 
 // ---- Shared singletons -----------------------------------------------------
@@ -49,7 +50,7 @@ extern std::atomic<uint8_t>  uiCooling;
 extern std::atomic<uint8_t>  uiSparking;
 extern std::atomic<uint8_t>  uiBlend;
 extern std::atomic<uint8_t>  uiTheme;
-extern std::atomic<uint8_t>  uiFx;       // 0 .. FX_COUNT-1: FX_FIRE, FX_LAVA, FX_AURORA, FX_FIREFLIES
+extern std::atomic<uint8_t>  uiFx;       // 0 .. FX_COUNT-1: FX_FIRE, FX_LAVA, FX_AURORA, FX_FIREFLIES, FX_FIRE_TONGUES
 // The brightness an MQTT / Home Assistant "ON" restores: the last non-zero
 // brightness from any source (web, MQTT, preset, Reset), kept in NVS as
 // "bright_on" so it survives a reboot. Core 1 only, hence not atomic.
@@ -129,6 +130,9 @@ void fireEffect();
 void lavaEffect();   // lava.cpp — Core 0 only, called from fireEffect()
 void auroraEffect(); // aurora.cpp — Core 0 only, called from fireEffect()
 void firefliesEffect(); // fireflies.cpp — Core 0 only, called from fireEffect()
+// fire_tongues.cpp — Core 0 only, called from fireEffect(). Advances FX_FIRE_TONGUES
+// one frame and returns its heat field for fireEffect() to draw.
+const uint8_t (*fireTonguesStep(const uint8_t coolSnap[ROWS], uint8_t sparking))[COLUMNS];
 void updateWind();
 // Drives the strip dark and returns once BLANK_ACK_FRAMES black frames have
 // been sent to it (or after BLANK_TIMEOUT_MS). Call before any self-restart: WS2812B latches its last

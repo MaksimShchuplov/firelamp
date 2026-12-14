@@ -24,8 +24,8 @@
 ## Features
 
 - Realistic fire simulation — stochastic per-pixel cooling, upward convection, wind gusts, temporal blending
-- Four effects: a fire simulation, a lava lamp (wax blobs that rise, merge and sink), an aurora (northern-light curtains under faint stars) and fireflies (glowing points that wander and flash)
-- Four color themes: Fire, Ember, Plasma, Ice — applied to all four effects
+- Five effects: a fire simulation, a second fire (Tongues: flames rise as distinct tongues from a glowing ember bed, no vertical stripes), a lava lamp (wax blobs that rise, merge and sink), an aurora (northern-light curtains under faint stars) and fireflies (glowing points that wander and flash)
+- Four color themes: Fire, Ember, Plasma, Ice — applied to all five effects
 - Responsive web UI served directly from the ESP32 — no CDN, no internet required
 - **Home-screen app** — installable on iOS and Android home screen (web app manifest); an offline banner appears when the lamp stops answering
 - **MQTT** — pub/sub compatible with Home Assistant and any MQTT broker
@@ -100,7 +100,7 @@ Open `http://firelamp.local` (or the IP shown in the serial monitor).
 | Cooling | 20–150 | Heat dissipation rate — lower = taller flames |
 | Sparking | 0–255 | Ignition rate at the base |
 | Blend | 0–255 | Temporal smoothing — lower = frozen glow |
-| Effect | Flames / Lava lamp / Aurora / Fireflies | The non-fire effects use brightness and theme; the flame sliders hide |
+| Effect | Flames / Tongues / Lava lamp / Aurora / Fireflies | Lava lamp, aurora and fireflies use brightness and theme; the flame sliders hide. Tongues is a separate fire (softer and redder at the base than Flames) and keeps all the sliders; at the defaults it is as bright and as tall as Flames, but Sparking acts more steeply on it: dimmer below the default, brighter above |
 | Theme | Fire / Ember / Plasma / Ice | Color palette |
 | Presets | 8 slots | Tap to load · Long-press to save or delete · Export/Import as JSON |
 
@@ -129,7 +129,7 @@ The lamp subscribes to **`<prefix>/set`** and publishes to **`<prefix>/state`** 
 | `sp` | 0–255 | Sparking |
 | `bl` | 0–255 | Blend |
 | `th` | 0–3 | Theme |
-| `fx` | 0–3 | Effect: 0 flames, 1 lava lamp, 2 aurora, 3 fireflies |
+| `fx` | 0–4 | Effect: 0 flames, 1 lava lamp, 2 aurora, 3 fireflies, 4 tongues |
 
 **Manual `configuration.yaml` example** (only needed if MQTT Discovery is disabled in HA):
 
@@ -147,11 +147,11 @@ mqtt:
       payload_on: "ON"
       payload_off: "OFF"
       state_value_template: "{{ value_json.state }}"
-      effect_list: ["Flames", "Lava", "Aurora", "Fireflies"]
+      effect_list: ["Flames", "Lava", "Aurora", "Fireflies", "Tongues"]
       effect_state_topic: "firelamp/state"
       effect_command_topic: "firelamp/set"
-      effect_value_template: "{{ ['Flames','Lava','Aurora','Fireflies'][value_json.fx] }}"
-      effect_command_template: "{\"fx\": {{ {'Flames':0,'Lava':1,'Aurora':2,'Fireflies':3}[value] }} }"
+      effect_value_template: "{{ ['Flames','Lava','Aurora','Fireflies','Tongues'][value_json.fx] }}"
+      effect_command_template: "{\"fx\": {{ {'Flames':0,'Lava':1,'Aurora':2,'Fireflies':3,'Tongues':4}[value] }} }"
 ```
 
 ---

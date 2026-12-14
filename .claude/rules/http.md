@@ -28,7 +28,7 @@ All state-mutating endpoints require header `X-Requested-With: firelamp` (CSRF) 
 | `GET /setsp` | `v=0..255` | sparking |
 | `GET /setbl` | `v=0..255` | blend |
 | `GET /settheme` | `v=0..3` | color theme; calls `buildHeatPalette()` |
-| `GET /setfx` | `v=0..3` | effect: 0 = flames, 1 = lava lamp, 2 = aurora, 3 = fireflies |
+| `GET /setfx` | `v=0..4` | effect: 0 = flames, 1 = lava lamp, 2 = aurora, 3 = fireflies, 4 = tongues (a second fire: distinct tongues from an ember bed, no vertical stripes, `effects.md`) |
 | `GET /reset` | — | restore all defaults |
 | `GET /checkupdate` | — | compare version (60 s cache): `current`, `latest`, `update_available`, `current_build_n`, `latest_build_n`, `date` |
 | `GET /update` | — | start OTA; ESP reboots on success |

@@ -60,11 +60,6 @@ inline Rgb8 *effectFrame() {
     return frame;
 }
 
-inline uint8_t addSat8(uint8_t a, uint8_t b) {
-    const unsigned v = (unsigned)a + b;
-    return (uint8_t)(v > 255 ? 255 : v);
-}
-
 inline void addSat(Rgb8 &px, Rgb8 c) {
     px = {addSat8(px.r, c.r), addSat8(px.g, c.g), addSat8(px.b, c.b)};
 }

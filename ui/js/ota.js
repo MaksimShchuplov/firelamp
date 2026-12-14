@@ -1,5 +1,5 @@
 const OTA_LOCKED_IDS = [
-  'sb', 'sc', 'sco', 'ssp', 'sbl', 'tb0', 'tb1', 'tb2', 'tb3', 'fx0', 'fx1', 'fx2', 'fx3',
+  'sb', 'sc', 'sco', 'ssp', 'sbl', 'tb0', 'tb1', 'tb2', 'tb3', 'fx0', 'fx1', 'fx2', 'fx3', 'fx4',
   'rst', 'chk', 'rwifi', 'ibtn', 'len', 'lru',
 ];
 const UPDATE_FAILED = ['Update failed. Refresh the page to try again.', 'Обновление не удалось. Обновите страницу.'];
