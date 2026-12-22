@@ -59,7 +59,7 @@ void safeBootCheck() {
             p.putUInt("rolledto", other->address);
             // For the restored image to read (loadRollbackRecord()). The boot slot
             // is already switched: if any of this fails, only the report is lost.
-            if (BUILD_N > 0) p.putUInt("badbuild", BUILD_N);
+            p.putUInt("badbuild", std::max<uint32_t>(BUILD_N, p.getUInt("badbuild", 0)));   // an older image must not lower it
             esp_app_desc_t restored;
             if (esp_ota_get_partition_description(other, &restored) == ESP_OK) {
                 p.putUInt("rbelf", imageTag(restored));

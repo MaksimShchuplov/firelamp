@@ -52,7 +52,7 @@ static void handleFlashPage() {
         "else{s.textContent='Error: '+t;"
         "document.getElementById('b').disabled=false;}})"
         ".catch(()=>{"
-        "s.textContent='Upload sent — lamp rebooting.\\nReloading in 10 s…';"
+        "s.textContent='Connection closed: the lamp is rebooting, or the upload was cut off.\\nReloading in 10 s. Check the version at /info.';"
         "setTimeout(()=>location.href='/',10000);});}"
         "</script>"
     ));

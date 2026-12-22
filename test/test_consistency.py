@@ -458,7 +458,7 @@ def test_a_rollback_is_recorded_after_it_is_certain_and_reported_by_the_restored
     # the counters first, the record after, and nothing between it and the restart
     # that a failed write could divert
     order = [rolled.index(s) for s in ('putUInt("crashes", 0)', 'putUInt("rolledto", other->address)',
-                                       'if (BUILD_N > 0) p.putUInt("badbuild", BUILD_N);',
+                                       'p.putUInt("badbuild", std::max<uint32_t>(BUILD_N, p.getUInt("badbuild", 0)));',
                                        'putUInt("rbelf", imageTag(restored))', "ESP.restart();")]
     assert order == sorted(order)
     assert "return" not in rolled
