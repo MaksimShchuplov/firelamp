@@ -18,7 +18,34 @@ function bindSlider(id, apply, path, min, max) {
   });
 }
 function sendAndApply(url) {
+  invalidatePolls();
   csrfFetch(url).then(r => r.json()).then(applyState).catch(() => {});
+}
+// Effect and theme taps highlight at once. lastTap[kind] is the newest tap of that
+// kind: only its answer repaints that kind, and only its failure goes back to the
+// confirmed value, so two quick taps settle on the second whatever order the
+// answers arrive in.
+const lastTap = {fx: 0, th: 0};
+let tapSeq = 0;
+function tapChoice(kind, n) {
+  invalidatePolls();
+  const mine = ++tapSeq;
+  lastTap[kind] = mine;
+  choicePending++;
+  if (kind === 'fx') paintEffect(n);
+  else paintTheme(n);
+  csrfFetch(`/set${kind === 'fx' ? 'fx' : 'theme'}?v=${n}`).then(r => {
+    if (!r.ok) throw new Error(`http_${r.status}`);
+    return r.json();
+  }).then(s => {
+    choicePending--;
+    applyState(s, false, {fx: lastTap.fx > mine, th: lastTap.th > mine});
+  }, () => {
+    choicePending--;
+    if (lastTap[kind] !== mine) return;
+    if (kind === 'fx') paintEffect(confirmedFx);
+    else paintTheme(confirmedTh);
+  });
 }
 bindSlider('sb', applyBright, '/setb', 0, 100);
 bindSlider('sc', applyContrast, '/setc', 0, 100);
@@ -28,14 +55,14 @@ bindSlider('sbl', applyBlend, '/setbl', 0, 255);
 for (let fx = 0; fx < EFFECT_COUNT; fx++) {
   $(`fx${fx}`).onclick = () => {
     buzz(10);
-    sendAndApply(`/setfx?v=${fx}`);
+    tapChoice('fx', fx);
     clearActivePreset();
   };
 }
 for (let t = 0; t < THEME_COUNT; t++) {
   $(`tb${t}`).onclick = () => {
     buzz(10);
-    sendAndApply(`/settheme?v=${t}`);
+    tapChoice('th', t);
     clearActivePreset();
   };
 }

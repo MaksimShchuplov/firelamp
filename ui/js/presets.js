@@ -157,6 +157,7 @@ function bindPresetButton(slot) {
       editEmptySlot(slot);
       return;
     }
+    invalidatePolls();
     try {
       const res = await csrfFetch(`/loadpreset?slot=${slot}`);
       if (!res.ok) throw new Error(`http_${res.status}`);

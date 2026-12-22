@@ -1137,3 +1137,11 @@ def test_each_effect_rescales_its_blend_from_its_own_reference_period():
         assert 25 <= ref < 1000 * 0.1, "%s_REF_MS must be a serial frame period under *_DT_MAX" % prefix
     assert "msToSeconds(FLY_REF_MS)" in _fn_body(_src("firefly_math.h"), "inline float flyWanderDt(float dt)")
     assert "FLY_TURN * turn * flyWanderDt(dt)" in _src("firefly_math.h")
+
+
+def test_readme_home_assistant_effect_list_matches_firmware_names():
+    names = re.findall(r'"([^"]+)"', re.search(r"MQTT_FX_NAMES\[\] = \{([^}]*)\}", _src("mqtt_state.h")).group(1))
+    readme = (_ROOT / "README.md").read_text(encoding="utf-8")
+    listed = re.search(r"an effect list \(([^)]*)\)", readme).group(1)
+    assert [n.strip() for n in listed.split(",")] == names, "README HA effect list differs from MQTT_FX_NAMES"
+    assert "gear icon" not in readme

@@ -24,7 +24,7 @@
 ## Features
 
 - Realistic fire simulation — stochastic per-pixel cooling, upward convection, wind gusts, temporal blending
-- Five effects: a fire simulation, a second fire (Tongues: flames rise as distinct tongues from a glowing ember bed, no vertical stripes), a lava lamp (wax blobs that rise, merge and sink), an aurora (northern-light curtains under faint stars) and fireflies (glowing points that wander and flash)
+- Five effects: a fire simulation, a second fire (Tongues: flames rise as distinct tongues from a glowing ember bed, no vertical stripes), Lava (a lava lamp: wax blobs that rise, merge and sink), an aurora (northern-light curtains under faint stars) and fireflies (glowing points that wander and flash)
 - Four color themes: Fire, Ember, Plasma, Ice — applied to all five effects
 - Responsive web UI served directly from the ESP32 — no CDN, no internet required
 - **Home-screen app** — installable on iOS and Android home screen (web app manifest); an offline banner appears when the lamp stops answering
@@ -100,7 +100,7 @@ Open `http://firelamp.local` (or the IP shown in the serial monitor).
 | Cooling | 20–150 | Heat dissipation rate — lower = taller flames |
 | Sparking | 0–255 | Ignition rate at the base |
 | Blend | 0–255 | Temporal smoothing — lower = frozen glow |
-| Effect | Flames / Tongues / Lava lamp / Aurora / Fireflies | Lava lamp, aurora and fireflies use brightness and theme; the flame sliders hide. Tongues is a separate fire (softer and redder at the base than Flames) and keeps all the sliders; at the defaults it is as bright and as tall as Flames, but Sparking acts more steeply on it: dimmer below the default, brighter above |
+| Effect | Flames / Tongues / Lava / Aurora / Fireflies | Lava, aurora and fireflies use brightness and theme; the flame sliders hide. Tongues is a separate fire (softer and redder at the base than Flames) and keeps all the sliders; at the defaults it is as bright and as tall as Flames, but Sparking acts more steeply on it: dimmer below the default, brighter above |
 | Theme | Fire / Ember / Plasma / Ice | Color palette |
 | Presets | 8 slots | Tap to load · Long-press to save or delete · Export/Import as JSON |
 
@@ -110,9 +110,9 @@ All parameters persist to flash automatically.
 
 ## MQTT
 
-Configure a broker in the settings modal (gear icon → MQTT tab).
+Configure a broker in the settings modal (the MQTT section at the end of the `?` help panel).
 
-**Home Assistant discovers the lamp automatically** — on connect the lamp publishes a retained [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) config, and a "Fire Lamp" light entity appears in Settings → Devices with on/off, brightness and an effect list (Flames, Lava, Aurora, Fireflies). No YAML required.
+**Home Assistant discovers the lamp automatically** — on connect the lamp publishes a retained [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) config, and a "Fire Lamp" light entity appears in Settings → Devices with on/off, brightness and an effect list (Flames, Lava, Aurora, Fireflies, Tongues). No YAML required.
 
 If you change the broker address or port, enter the password again: the lamp drops the saved one rather than send it to a new host.
 
@@ -129,7 +129,7 @@ The lamp subscribes to **`<prefix>/set`** and publishes to **`<prefix>/state`** 
 | `sp` | 0–255 | Sparking |
 | `bl` | 0–255 | Blend |
 | `th` | 0–3 | Theme |
-| `fx` | 0–4 | Effect: 0 flames, 1 lava lamp, 2 aurora, 3 fireflies, 4 tongues |
+| `fx` | 0–4 | Effect: 0 flames, 1 lava, 2 aurora, 3 fireflies, 4 tongues |
 
 **Manual `configuration.yaml` example** (only needed if MQTT Discovery is disabled in HA):
 

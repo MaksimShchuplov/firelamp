@@ -14,9 +14,16 @@ let pollPaused = false;
 // pollTimer is assigned ONLY here, so the interval exists exactly while polling
 // is not paused — its callback needs no pause check. visibilitychange is not
 // an interval and does need one (see below).
+// A tap's own answer is newer than any poll still in flight: the lamp may have
+// answered that poll before the tap and the reply can land after the tap's. The
+// discarded poll still clears the banner on success; on failure it is ignored
+// (the interval keeps ticking, so the chain is not stopped).
+function invalidatePolls() {
+  pollSeq++;
+}
 function pausePoll() {
   pollPaused = true;
-  pollSeq++;
+  invalidatePolls();
   clearInterval(pollTimer);
 }
 function resumePoll() {

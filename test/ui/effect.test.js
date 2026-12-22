@@ -227,7 +227,8 @@ describe('flame-only sliders (index.html, themes.css)', () => {
     // names need 287px in English and 278px in Russian, the row has 246px at a
     // 320px viewport and 283px at 360px; at 10px without it, 233px and 226px.
     assert.match(html, /<div class="themes fxrow"><button class="tbtn fxbtn act" id=fx0/);
-    assert.match(css, /@media\(max-width:379px\)\{\.fxrow\{gap:4px;flex-wrap:wrap\}\.fxbtn\{font-size:10px;letter-spacing:0\}\}/);
+    assert.match(css, /\.fxrow\{flex-wrap:wrap\}/);
+    assert.match(css, /@media\(max-width:379px\)\{\.fxrow\{gap:4px\}\.fxbtn\{font-size:10px;letter-spacing:0\}\}/);
   });
 
   test('brightness, the effect selector and the themes stay outside it', () => {

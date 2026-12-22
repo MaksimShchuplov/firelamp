@@ -43,8 +43,8 @@
   "id": "state/th-truthy",
   "area": "state",
   "file": "js/state.js",
-  "find": "if (s.th !== undefined) applyTheme",
-  "replace": "if (s.th) applyTheme",
+  "find": "if (s.th !== undefined && !choiceHeld) {",
+  "replace": "if (s.th && !choiceHeld) {",
   "why": "When another client, MQTT/Home Assistant, Reset or a preset switches the lamp back to Fire, this page keeps highlighting the old theme and keeps the old ambient colours."
  },
  {
@@ -163,8 +163,8 @@
   "id": "sliders-globals/theme-no-clearActive",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "sendAndApply(`/settheme?v=${t}`);\n    clearActivePreset();",
-  "replace": "sendAndApply(`/settheme?v=${t}`);",
+  "find": "tapChoice('th', t);\n    clearActivePreset();",
+  "replace": "tapChoice('th', t);",
   "why": "After a theme change, the UI still shows a preset (or an AI effect name) as active although the theme differs from it."
  },
  {
@@ -179,8 +179,8 @@
   "id": "sliders-globals/theme-index-off-by-one",
   "area": "sliders-globals",
   "file": "js/sliders.js",
-  "find": "/settheme?v=${t}",
-  "replace": "/settheme?v=${t + 1}",
+  "find": "tapChoice('th', t);",
+  "replace": "tapChoice('th', t + 1);",
   "why": "Tapping Fire selects Ember and tapping Plasma selects Ice. Tapping Ice sends v=4, which the server rejects with 400 {\"error\":\"invalid\"}, so nothing changes."
  },
  {
