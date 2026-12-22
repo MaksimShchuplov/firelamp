@@ -178,3 +178,13 @@ test('quick theme taps: a late failure of the first, while the second is unanswe
   await ui.fail(a);
   assert.deepEqual(thRow(ui), [false, false, true, false]);
 });
+
+test('a tap the lamp never answers gives up, goes back and lets polls through again', async () => {
+  const ui = await boot();
+  ui.el('fx2').click();
+  await ui.advance(10000);
+  assert.deepEqual(fxRow(ui), [true, false, false, false, false]);
+  await ui.advance(5000);
+  await ui.respond(ui.last('/state'), ui.state({ fx: 3 }));
+  assert.deepEqual(fxRow(ui), [false, false, false, true, false]);
+});

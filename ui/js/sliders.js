@@ -25,6 +25,9 @@ function sendAndApply(url) {
 // kind: only its answer repaints that kind, and only its failure goes back to the
 // confirmed value, so two quick taps settle on the second whatever order the
 // answers arrive in.
+// Bounded: a request hanging on a dead connection would keep the highlight wrong and
+// hold every poll off the two rows for the browser's own timeout, a minute or more.
+const TAP_TIMEOUT_MS = 10000;
 const lastTap = {fx: 0, th: 0};
 let tapSeq = 0;
 function tapChoice(kind, n) {
@@ -34,13 +37,17 @@ function tapChoice(kind, n) {
   choicePending++;
   if (kind === 'fx') paintEffect(n);
   else paintTheme(n);
-  csrfFetch(`/set${kind === 'fx' ? 'fx' : 'theme'}?v=${n}`).then(r => {
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => ctrl.abort(), TAP_TIMEOUT_MS);
+  csrfFetch(`/set${kind === 'fx' ? 'fx' : 'theme'}?v=${n}`, {signal: ctrl.signal}).then(r => {
     if (!r.ok) throw new Error(`http_${r.status}`);
     return r.json();
   }).then(s => {
+    clearTimeout(timeout);
     choicePending--;
     applyState(s, false, {fx: lastTap.fx > mine, th: lastTap.th > mine});
   }, () => {
+    clearTimeout(timeout);
     choicePending--;
     if (lastTap[kind] !== mine) return;
     if (kind === 'fx') paintEffect(confirmedFx);
