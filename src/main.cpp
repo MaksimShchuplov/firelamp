@@ -49,6 +49,8 @@ std::atomic<uint32_t> fxRenderUs[FX_COUNT];
 TaskHandle_t ledTaskHandle = NULL;
 TaskHandle_t showTaskHandle = NULL;
 uint32_t     bootCrashCount = 0;
+bool         bootAfterRollback = false;
+uint32_t     rolledBackBuild = 0;
 
 char        logBuf[LOG_BUF_LINES][LOG_BUF_WIDTH] = {};
 int         logHead = 0;
@@ -250,7 +252,7 @@ void setup() {
 #endif
     FastLED.setBrightness(BRIGHT_RAW_BOOT);   // keeps FastLED in step with appliedRaw's initial value
 
-    // After a crash only, and while the strip is dark and no LED task runs yet.
+    // After a crash or a rollback, and while the strip is dark and no LED task runs yet.
     reportCrashDump();
 
     std::fill(std::begin(windDir),    std::end(windDir),    0.0f);

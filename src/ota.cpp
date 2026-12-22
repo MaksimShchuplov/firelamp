@@ -180,12 +180,14 @@ static void handleCheckUpdate() {
     if (!fetchVersionInfo(ver, md5, buildN, &busy)) {
         server.send(503, "application/json", busy ? "{\"error\":\"busy\"}" : "{\"error\":\"fetch_failed\"}"); return;
     }
-    bool avail = isNewerBuild(buildN, ver);
+    bool avail = isOfferedBuild(buildN, ver, rolledBackBuild);
     // The build numbers let the UI recognise a rebuild of the same commit
     // (same SHA, higher build_n) as installed after the reboot.
     server.send(200, "application/json",
         "{\"current\":\"" FIRMWARE_VERSION "\",\"latest\":\"" + jsonEscape(ver) +
         "\",\"update_available\":" + (avail ? "true" : "false") +
+        // Newer than this image and still not offered: the lamp rolled back from it.
+        ",\"latest_rolled_back\":" + (!avail && isNewerBuild(buildN, ver) ? "true" : "false") +
         ",\"current_build_n\":" + String((uint32_t)BUILD_N) +
         ",\"latest_build_n\":" + String(buildN) +
         ",\"date\":\"" __DATE__ " " __TIME__ "\"}");
@@ -214,7 +216,12 @@ static void handleUpdate() {
     otaProgress.store(0, std::memory_order_relaxed);
     isUpdating.store(true, std::memory_order_release);
 
+    // The retry gets a client of its own: a connect that fails on DNS leaves
+    // lastError() as it was, so on a reused client the log would name the first
+    // attempt's TLS error.
     WiFiClientSecure dlClient;
+    WiFiClientSecure directClient;
+    WiFiClientSecure *used = &dlClient;
     HTTPClient http;
     LOG_INFO("OTA → %s  md5: %s", ver.c_str(), md5.c_str());
     int code = openAsset(http, dlClient, fwUrl, OTA_DOWNLOAD_TIMEOUT_MS);
@@ -225,11 +232,17 @@ static void handleUpdate() {
         logFetchFailure("OTA firmware asset (retrying via the direct URLs)", code, dlClient);
         http.end();
         dlClient.stop();   // end() keeps a keep-alive socket open, and it is api.github.com's
-        if (fetchVersionJson(VERSION_URL, ver, md5, buildN) && isValidMd5(md5))
-            code = openAsset(http, dlClient, FIRMWARE_URL, OTA_DOWNLOAD_TIMEOUT_MS);
+        if (!fetchVersionJson(VERSION_URL, ver, md5, buildN) || !isValidMd5(md5)) {
+            // code still belongs to the refused asset, which is already logged.
+            LOG_WARN("OTA: no md5 from the direct version.json — direct firmware.bin not tried");
+            isUpdating.store(false, std::memory_order_relaxed);
+            return;
+        }
+        used = &directClient;
+        code = openAsset(http, directClient, FIRMWARE_URL, OTA_DOWNLOAD_TIMEOUT_MS);
     }
     if (code != 200) {
-        logFetchFailure("OTA firmware fetch", code, dlClient);
+        logFetchFailure("OTA firmware fetch", code, *used);
         http.end();
         isUpdating.store(false, std::memory_order_relaxed);
         return;
@@ -316,7 +329,7 @@ static void autoUpdateCheck(void *) {
             String ver, md5;
             uint32_t buildN;
             ok = fetchVersionInfo(ver, md5, buildN);
-            if (ok) updatePending = isNewerBuild(buildN, ver);
+            if (ok) updatePending = isOfferedBuild(buildN, ver, rolledBackBuild);
         }  // ver, md5 destructors run here, before the next sleep / vTaskDelete
         if (ok) break;
         wait = min(wait * 4, (uint32_t)OTA_CHECK_RETRY_MAX_MS);

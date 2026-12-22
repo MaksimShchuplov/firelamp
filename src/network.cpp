@@ -105,8 +105,8 @@ void startNetwork() {
     registerFlashHandlers();
     registerPwaHandlers();
     server.onNotFound([]() { server.send(404, "text/plain", "404"); });
-    static const char *hdrs[] = {"X-Requested-With"};
-    server.collectHeaders(hdrs, 1);
+    static const char *hdrs[] = {"X-Requested-With", "Host"};
+    server.collectHeaders(hdrs, sizeof(hdrs) / sizeof(hdrs[0]));
     server.begin();
 }
 

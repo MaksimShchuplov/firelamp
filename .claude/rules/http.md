@@ -17,7 +17,7 @@ paths:
 
 ## HTTP API
 
-All state-mutating endpoints require header `X-Requested-With: firelamp` (CSRF) and a `Host` header that is the lamp itself: `firelamp.local`, `firelamp` or its current IP address, each optionally with `:80`, case-insensitive, plus the `firelamp-2.local`-style name mDNS gives after a name clash (`isLampHost()`, `text_utils.h`); anything else gets 403. The Host rule is what stops DNS rebinding, where a page on the attacker's own name, re-pointed at the lamp's address, is same-origin and can send the header. `/getmqtt`, `/info` and `/log` need no CSRF header but apply the same Host rule. A router's own name for the lamp (`firelamp.lan`, `firelamp.fritz.box`) is refused for those requests; `GET /` under such a name answers 302 to `http://<lamp IP>/`, so the page opens where its requests work (a redirect to another origin gives a rebound page nothing to read). The first refused Host of a boot is written to `/log`. Neither check is authentication: any client on the LAN can send both.
+All state-mutating endpoints require header `X-Requested-With: firelamp` (CSRF) and a `Host` header that is the lamp itself: `firelamp.local`, `firelamp` or its current IP address, each optionally with `:80`, case-insensitive, plus the name mDNS gives after a clash: `firelamp-N` with or without `.local`, where N is one to three digits (`isLampHost()`, `text_utils.h`); anything else, a request with no `Host` included, gets 403. The guards read `server.header("Host")` (collected in `network.cpp`, reset by the core for every request), never `server.hostHeader()`, which keeps the previous request's value when a request has none. The Host rule is what stops DNS rebinding, where a page on the attacker's own name, re-pointed at the lamp's address, is same-origin and can send the header. `/getmqtt`, `/info` and `/log` need no CSRF header but apply the same Host rule. A router's own name for the lamp (`firelamp.lan`, `firelamp.fritz.box`) is refused for those requests; `GET /` and `GET /flash` under such a name answer 302 to the same path at `http://<lamp IP>`, so the page opens where its requests work (`redirectedToLampIp()`; a redirect to another origin gives a rebound page nothing to read). The 302 is sent only while WiFi is connected in STA mode (otherwise there is no address to send to) and only if the request has a `Host` (a client that sends none would be redirected for ever); in those cases the page is served as it is. The first refused Host of a boot is written to `/log`. Neither check is authentication: any client on the LAN can send both.
 
 | Endpoint | Params | Notes |
 |----------|--------|-------|
@@ -30,9 +30,9 @@ All state-mutating endpoints require header `X-Requested-With: firelamp` (CSRF) 
 | `GET /settheme` | `v=0..3` | color theme; calls `buildHeatPalette()` |
 | `GET /setfx` | `v=0..4` | effect: 0 = flames, 1 = lava lamp, 2 = aurora, 3 = fireflies, 4 = tongues (a second fire: distinct tongues from an ember bed, no vertical stripes, `effects.md`) |
 | `GET /reset` | — | restore all defaults |
-| `GET /checkupdate` | — | compare version (60 s cache): `current`, `latest`, `update_available`, `current_build_n`, `latest_build_n`, `date` |
+| `GET /checkupdate` | — | compare version (60 s cache): `current`, `latest`, `update_available`, `latest_rolled_back` (newer than this image, but this lamp rolled back from it after a crash loop, so `update_available` is false), `current_build_n`, `latest_build_n`, `date` |
 | `GET /update` | — | start OTA; ESP reboots on success |
-| `GET /info` | — | flash_mb, free_heap, min_heap, rssi_dbm, uptime_s, ip, led_stack_free, version, `build_n` (CI run number, 0 for local builds), build, `reset` (last reset reason), `crashes` (consecutive crashes that led to this boot), `fx`, `fps`, `frame_us`, `render_us`, `show_us` (the same frame timing as `/debug`, readable from a phone browser, which cannot send the CSRF header) (no CSRF; Host checked) |
+| `GET /info` | — | flash_mb, free_heap, min_heap, rssi_dbm, uptime_s, ip, led_stack_free, version, `build_n` (CI run number, 0 for local builds), build, `reset` (last reset reason), `crashes` (consecutive crashes that led to this boot), `rolled_back` (true while the running image is the one a crash-loop rollback restored, until another image is installed), `fx`, `fps`, `frame_us`, `render_us`, `show_us` (the same frame timing as `/debug`, readable from a phone browser, which cannot send the CSRF header) (no CSRF; Host checked) |
 | `GET /deletepreset` | `slot=0..7` | clear a preset slot |
 | `GET /resetwifi` | — | clear credentials + reboot |
 | `POST /setmqtt` | `ip,pt,u,p,t` | save MQTT broker config; `p=-` clears stored password; an empty `p` keeps it only if `ip` and `pt` are unchanged |
@@ -46,8 +46,8 @@ All state-mutating endpoints require header `X-Requested-With: firelamp` (CSRF) 
 | `GET /getpresets` | — | all 8 slots as JSON (no CSRF) |
 | `GET /savepreset` | `slot,name[,b,c,co,sp,bl,th,fx][,imp=1]` | save live params (or explicit ones, used by import). With `imp=1` a missing or invalid param is stored as its factory default instead of the live value |
 | `GET /loadpreset` | `slot` | apply a slot; returns full state |
-| `GET /flash` | — | manual-flash recovery page (no CSRF) |
-| `POST /flash` | multipart `firmware` | write the uploaded image; CSRF header and Host checked at upload start. TCP keepalive on the upload socket is shortened (`FLASH_KEEPALIVE_*`, ~25 s) so an uploader that vanishes mid-upload cannot block `loop()` for lwIP's default ~2 h |
+| `GET /flash` | — | manual-flash recovery page (no CSRF); 302 to the lamp's IP under another name, as for `/` |
+| `POST /flash` | multipart `firmware` | write the uploaded image; CSRF header and Host checked at upload start; a refusal is sent after the body has been read and says which of the two failed, and 400 means no file part. TCP keepalive on the upload socket is shortened (`FLASH_KEEPALIVE_*`, ~25 s) so an uploader that vanishes mid-upload cannot block `loop()` for lwIP's default ~2 h; one that stays connected but sends nothing for `FLASH_STALL_TIMEOUT_MS` (30 s) is cut off (stall watchdog, `ota-boot-network.md`) |
 
 ## Module ownership — each module registers its own routes
 
@@ -72,6 +72,7 @@ Declared in `net_helpers.h`, implemented in `handlers.cpp`:
 ```cpp
 bool   isWebRequest();                             // CSRF header + Host guard — call at top of mutating handlers
 bool   requireLampHost();                          // the Host half alone (DNS rebinding) — for read-only handlers with something to hide
+bool   redirectedToLampIp(const char *path);       // for pages: 302 to the lamp's IP when opened under another name
 bool   parseIntArg(const char*, int lo, int hi, int&); // parse + range-check a query param
 String jsonEscape(const String&);                  // escape for JSON string value
 void   sendVal();                                  // send current lamp state as JSON {b,c,co,sp,w,bl,th,fx,upd}

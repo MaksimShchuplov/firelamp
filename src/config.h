@@ -275,7 +275,7 @@
 #define MQTT_RECONNECT_MIN_MS   5000    // back-off base: the first attempt is immediate, and the waits after failures are 2x, 4x, ... this, up to MAX
 #define MQTT_RECONNECT_MAX_MS   60000   // exponential back-off ceiling while the broker stays down
 #define MQTT_TEXT_MAX           64      // longest broker address, username, password and topic prefix /setmqtt stores
-#define MQTT_DISCOVERY_BYTES    1280    // discovery payload buffer: 1107 B with a 64-character prefix and a 7-character version, 715 B with "firelamp" (test_mqtt_discovery_fits_the_buffers)
+#define MQTT_DISCOVERY_BYTES    1280    // discovery payload buffer: 1107 B with a 64-character prefix and a 7-character version, 1116 B with a 16-character one, 715 B with "firelamp" and 7 (test_mqtt_discovery_fits_the_buffers)
 #define MQTT_BUFFER_BYTES       1536    // PubSubClient's packet buffer; the discovery publish is the largest packet and needs payload + topic + 7
 
 // ---- Fire algorithm tuning constants (magic numbers extracted) -------------
@@ -307,6 +307,12 @@
 #define FLASH_KEEPALIVE_IDLE_S  10
 #define FLASH_KEEPALIVE_INTVL_S 5
 #define FLASH_KEEPALIVE_COUNT   3
+// An uploader that is still there but sends nothing answers the keepalive probes,
+// so the wait above has no end. After this long without the next 1436-byte chunk
+// (HTTP_UPLOAD_BUFLEN) the socket is shut down and the upload fails as aborted.
+// Flash erase and write time does not count.
+#define FLASH_STALL_TIMEOUT_MS  30000
+#define FLASH_STALL_CHECK_MS    1000    // how often the timer looks
 
 // ---- Boot animation (Core 0, isBooting render path) ------------------------
 // Bar colours are heatRamp() inputs (t192, 0..191), not palette indices: palette

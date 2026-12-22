@@ -38,7 +38,7 @@ src/
   net_helpers.h — shared HTTP utility declarations (isWebRequest, parseIntArg, sendVal, …)
   params.h/.cpp — PARAMS[] registry: per-param key/NVS key/atomic/default/range/side-effect; drives presets, NVS save/load and applyJsonParams() for MQTT
   text_utils.h  — jsonEscape, truncateUtf8, isLampHost (the Host allow-list against DNS rebinding) (header-only, unit-tested)
-  ota_utils.h   — isValidMd5, isNewerBuild (header-only, unit-tested)
+  ota_utils.h   — isValidMd5, isNewerBuild, isOfferedBuild, rollbackBoot, StallWatch (header-only, unit-tested)
   mqtt_state.h  — mqttResolveBright: pure ON/OFF brightness state machine and mqttNumberFromText, the numeric-string rule; mqttDiscoveryPayload, the Home Assistant discovery config; mqttPasswordAction, when /setmqtt keeps the saved password (unit-tested)
   json_number.h — jsonNumber: what counts as a number in an MQTT payload, for the brightness path and applyJsonParams() (header-only, unit-tested against ArduinoJson)
   frame_stats.h — frame timing for /debug: moving averages, peak window, fps; which frames may render during the show, which task shows a frame and in what order (`FrameHandOff`); the black-frame count behind the restart blank (header-only, unit-tested)

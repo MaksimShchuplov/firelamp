@@ -234,7 +234,13 @@ def test_state_changing_requests_check_the_host_header():
     assert "return requireLampHost();" in guard
     host = _fn_body(handlers, "bool hostIsLamp()")
     assert "isLampHost(host.c_str(), MDNS_NAME, WiFi.localIP().toString().c_str()," in host
-    assert "server.hostHeader()" in host
+    # hostHeader() is never cleared by the core: a request without a Host would be
+    # judged by the previous one. Collected headers are reset per request.
+    assert 'server.header("Host")' in host
+    assert not any("hostHeader()" in _code(p.name) for p in (_ROOT / "src").glob("*.cpp"))
+    net = _src("network.cpp")
+    assert re.search(r'hdrs\[\] = \{"X-Requested-With", "Host"\};', net)
+    assert "server.collectHeaders(hdrs, sizeof(hdrs) / sizeof(hdrs[0]));" in net
     assert "server.send(403" in _fn_body(handlers, "bool requireLampHost()")
     # The route that matters most: an upload is not a handler that can call isWebRequest().
     flash = _src("flash.cpp")
@@ -331,11 +337,26 @@ def test_both_fires_are_serial_frames_and_show_the_flame_sliders():
 def test_the_page_opened_by_another_name_redirects_to_the_lamp_ip():
     # Under a router name (firelamp.lan) every change would get 403 while the
     # page looked fine; the redirect sends the browser where requests work.
-    src = (_ROOT / "src" / "handlers.cpp").read_text(encoding="utf-8")
-    body = src[src.index("static void handleRoot()"):]
-    body = body[:body.index("\n}\n")]
-    head = body[:body.index("X-Content-Type-Options")]
-    assert "!hostIsLamp()" in head and "302" in head and "WiFi.localIP()" in head
+    # /flash too: the upload form used to open and then refuse the upload.
+    src = _src("handlers.cpp")
+    redirect = _fn_body(src, "bool redirectedToLampIp(const char *path)")
+    # served as is when there is no IP to send to, or no Host (it would loop)
+    assert ('if (server.header("Host").isEmpty() || hostIsLamp() || WiFi.status() != WL_CONNECTED) return false;'
+            in redirect)
+    assert 'sendHeader("Location", "http://" + WiFi.localIP().toString() + path);' in redirect
+    assert "302" in redirect
+    root = _fn_body(src, "static void handleRoot()")
+    assert root.index('if (redirectedToLampIp("/")) return;') < root.index("X-Content-Type-Options")
+    page = _fn_body(_src("flash.cpp"), "static void handleFlashPage()")
+    assert page.index('if (redirectedToLampIp("/flash")) return;') < page.index("server.send(200")
+
+
+def test_a_refused_flash_upload_says_why():
+    done = _fn_body(_src("flash.cpp"), "static void handleFlashDone()")
+    refused = _block(done, "if (!s_flashAuth)")
+    assert "if (isWebRequest()) server.send(400" in refused
+    assert refused.rstrip().endswith("return;"), "a refused upload must never reach the restart"
+    assert '"Forbidden"' not in done
 
 
 def test_readable_endpoints_with_something_to_hide_check_the_host_header():
@@ -370,7 +391,8 @@ def test_every_github_connection_bounds_its_tls_handshake():
     assert "client.setCACertBundle(x509_crt_bundle_start);" in prep
     assert "client.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);" in prep
     assert ota.count("setCACertBundle(") == 1, "a TLS client set up outside prepareTls() has the core's 120 s handshake"
-    assert ota.count("WiFiClientSecure client;") + ota.count("WiFiClientSecure dlClient;") == 3
+    assert ota.count("WiFiClientSecure client;") + ota.count("WiFiClientSecure dlClient;") \
+        + ota.count("WiFiClientSecure directClient;") == 4
     assert "prepareTls(client);" in _fn_body(ota, "static bool resolveReleaseAssets(")
     assert "prepareTls(client);" in _fn_body(ota, "static int openAsset(")
     # seconds, and no longer than one request may take
@@ -387,6 +409,23 @@ def test_a_failed_github_fetch_logs_the_tls_error():
         assert body.index("logFetchFailure(") < body.index("http.end()"), "lastError() is read from the live client"
 
 
+def test_the_ota_failure_log_describes_the_attempt_that_failed():
+    # WiFiClientSecure::connect() leaves _lastError alone when DNS fails, so the
+    # retry needs a client of its own; and when the retry is not made, `code` is
+    # still the refused asset's and must not be logged as the direct URL's.
+    upd = _fn_body(_code("ota.cpp"), "static void handleUpdate()")
+    retry = _block(upd, "if (code != 200 && fwUrl != FIRMWARE_URL)")
+    no_md5 = _block(retry, "if (!fetchVersionJson(VERSION_URL, ver, md5, buildN) || !isValidMd5(md5))")
+    assert "isUpdating.store(false" in no_md5 and no_md5.rstrip().endswith("return;")
+    assert "logFetchFailure(" not in no_md5
+    after = retry[retry.index(no_md5):]
+    assert "used = &directClient;" in after
+    assert "openAsset(http, directClient, FIRMWARE_URL" in after
+    assert 'logFetchFailure("OTA firmware fetch", code, *used);' in upd
+    # http is destroyed first: its destructor stops the client it points to
+    assert upd.index("WiFiClientSecure directClient;") < upd.index("HTTPClient http;")
+
+
 # ===========================================================================
 # Core dump summary in /log: only on the boot after a crash, and erased once
 # read, so one old crash is not reported as the cause of every later one.
@@ -395,7 +434,7 @@ def test_a_failed_github_fetch_logs_the_tls_error():
 def test_crash_dump_is_reported_once_and_before_the_led_tasks():
     boot = _src("boot.cpp")
     rep = _fn_body(boot, "void reportCrashDump()")
-    assert rep.index("if (!resetWasCrash()) return;") < rep.index("esp_core_dump_get_summary(")
+    assert rep.index("if (!rb.report && !resetWasCrash()) return;") < rep.index("esp_core_dump_get_summary(")
     assert rep.index("esp_core_dump_get_summary(") < rep.index("esp_core_dump_image_erase()")
     assert "CRASH_BT_FRAMES" in rep
     was = _fn_body(boot, "static bool resetWasCrash()")
@@ -410,6 +449,45 @@ def test_crash_dump_is_reported_once_and_before_the_led_tasks():
     # one LOG_BUF_WIDTH line holds the prefix and " 0x%08lx" per frame
     width = int(re.search(r"#define\s+LOG_BUF_WIDTH\s+(\d+)", _src("globals.h")).group(1))
     assert len("[ERROR] 1234567ms crash backtrace (corrupted):") + 11 * _define("CRASH_BT_FRAMES") < width
+
+
+def test_a_rollback_is_recorded_after_it_is_certain_and_reported_by_the_restored_image():
+    boot = _code("boot.cpp")
+    check = _fn_body(boot, "void safeBootCheck()")
+    rolled = _block(check, "Update.rollBack())")
+    # the counters first, the record after, and nothing between it and the restart
+    # that a failed write could divert
+    order = [rolled.index(s) for s in ('putUInt("crashes", 0)', 'putUInt("rolledto", other->address)',
+                                       'if (BUILD_N > 0) p.putUInt("badbuild", BUILD_N);',
+                                       'putUInt("rbelf", imageTag(restored))', "ESP.restart();")]
+    assert order == sorted(order)
+    assert "return" not in rolled
+    for key in ("badbuild", "rbelf", "rbstate"):
+        assert boot.index("Update.rollBack()") < boot.index('"%s"' % key)
+    load = _fn_body(boot, "static RollbackBoot loadRollbackRecord()")
+    assert "bootAfterRollback = rb.restored;" in load
+    assert 'rolledBackBuild = p.getUInt("badbuild", 0);' in load
+    # no dump is read unless the attempt is on record first
+    assert 'if (rb.report && p.putUChar("rbstate", RB_REPORTING) == 0) rb.report = false;' in load
+    rep = _fn_body(boot, "void reportCrashDump()")
+    assert rep.index("loadRollbackRecord()") < rep.index("if (rb.skipDump)") < rep.index("esp_core_dump_image_check()")
+    assert _block(rep, "if (rb.skipDump)").rstrip().endswith("return;")
+    assert rep.index("esp_core_dump_image_erase()") < rep.index("if (rb.report) finishRollbackReport();")
+    # /info and the badge need the record for as long as the restored image runs
+    success = _fn_body(boot, "void markBootSuccess()")
+    for key in ("badbuild", "rbelf", "rbstate"):
+        assert key not in success
+    assert '\\"rolled_back\\":%s' in _fn_body(_src("handlers.cpp"), "static void handleInfo()")
+
+
+def test_the_build_rolled_back_from_is_not_offered_again():
+    ota = _code("ota.cpp")
+    assert "updatePending = isOfferedBuild(buildN, ver, rolledBackBuild);" in ota
+    chk = _fn_body(ota, "static void handleCheckUpdate()")
+    assert "bool avail = isOfferedBuild(buildN, ver, rolledBackBuild);" in chk
+    assert '\\"latest_rolled_back\\":" + (!avail && isNewerBuild(buildN, ver)' in chk
+    # /flash stays the way to install that build by hand
+    assert "rolledBackBuild" not in _src("flash.cpp")
 
 
 # ===========================================================================
@@ -658,6 +736,36 @@ def test_flash_upload_shortens_keepalive_before_the_header_check():
     assert "SO_KEEPALIVE" in flash
 
 
+def test_flash_stall_watch_is_armed_only_while_the_core_waits_for_bytes():
+    flash = _code("flash.cpp")
+    assert _define("FLASH_STALL_TIMEOUT_MS") >= 30000
+    assert 'server.on("/flash", HTTP_POST, handleFlashDone, watchedFlashUpload);' in flash
+    assert _statements(_fn_body(flash, "static void watchedFlashUpload()").split("{", 1)[1]) == [
+        "pauseStallWatch()",
+        "const HTTPUploadStatus status = server.upload().status",
+        "if (status == UPLOAD_FILE_START) beginStallWatch()",
+        "handleFlashUpload()",
+        "if (status == UPLOAD_FILE_START || status == UPLOAD_FILE_WRITE) armStallWatch()",
+        "else endStallWatch()",
+    ]
+    # The core closes its reference to a failed socket before it calls the handler:
+    # without one of our own the timer could shut down a reused descriptor.
+    assert "s_uploadClient = server.client();" in _fn_body(flash, "static void beginStallWatch()")
+    assert "s_uploadClient = WiFiClient();" in _fn_body(flash, "static void endStallWatch()")
+    timer = _fn_body(flash, "static void onStallTimer(TimerHandle_t)")
+    order = [timer.index(s) for s in ("xSemaphoreTake(s_stallLock, portMAX_DELAY)",
+                                      "takeStalled(millis(), FLASH_STALL_TIMEOUT_MS)",
+                                      "shutdown(fd, SHUT_RDWR)", "xSemaphoreGive(s_stallLock)")]
+    assert order == sorted(order)
+    assert "LOG_" not in timer and "close(" not in timer
+    for fn in ("static void pauseStallWatch()", "static void armStallWatch()"):
+        body = _fn_body(flash, fn)
+        assert body.index("xSemaphoreTake(") < body.index("s_stall.") < body.index("xSemaphoreGive(")
+    # an aborted upload leaves Update ready for the next one
+    aborted = flash[flash.index("up.status == UPLOAD_FILE_ABORTED"):flash.index("static void watchedFlashUpload()")]
+    assert "if (s_flashAuth) Update.abort();" in aborted
+
+
 def test_boot_does_not_claim_a_bootloader_rollback_it_does_not_have():
     # initArduino() marks a new image valid before setup() unless the sketch
     # overrides verifyRollbackLater(); only then could markBootSuccess() cancel one.
@@ -785,6 +893,27 @@ def test_debug_json_fits_its_buffer_with_every_number_at_its_type_maximum():
         length += width
     assert "%s" not in fmt
     for spec, width in (("%lu", u32), ("%u", u32), ("%d", i32)):
+        length += fmt.count(spec) * width
+        fmt = fmt.replace(spec, "")
+    assert "%" not in fmt
+    assert length + len(fmt) + 1 <= size, "worst case %d B for char j[%d]" % (length + len(fmt) + 1, size)
+
+
+def test_info_json_fits_its_buffer_with_every_number_at_its_type_maximum():
+    body = re.sub(r"//[^\n]*", "", _fn_body(_src("handlers.cpp"), "static void handleInfo()"))
+    size = int(re.search(r"char j\[(\d+)\];", body).group(1))
+    start = body.index("snprintf(j, sizeof(j),")
+    call = body[start:body.index(");", start)]
+    for macro, widest in (("FIRMWARE_VERSION", "f" * 40), ("__DATE__", "Dec 22 2026"), ("__TIME__", "00:00:00")):
+        call = call.replace(macro, '"%s"' % widest)
+    fmt = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', call[:call.index("(unsigned)(ESP")])).replace('\\"', '"')
+    length = 0
+    for spec, width in (('"ip":"%s"', 15), ('"reset":"%s"', len("deepsleep")), ('"rolled_back":%s', len("false"))):
+        assert fmt.count(spec) == 1, spec
+        fmt = fmt.replace(spec, spec.replace("%s", ""))
+        length += width
+    assert "%s" not in fmt
+    for spec, width in (("%lu", 10), ("%u", 10), ("%d", 11)):
         length += fmt.count(spec) * width
         fmt = fmt.replace(spec, "")
     assert "%" not in fmt

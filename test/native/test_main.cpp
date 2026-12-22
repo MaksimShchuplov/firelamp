@@ -196,6 +196,98 @@ void test_newer_build_remote_dev_sha_same() {
     TEST_ASSERT_FALSE(isNewerBuild(0, String("testver")));
 }
 
+// ---- isOfferedBuild: the build a crash loop rolled back from ----------------
+
+void test_offered_build_without_a_record_is_just_a_newer_build() {
+    TEST_ASSERT_TRUE(isOfferedBuild(43, String("any"), 0));
+    TEST_ASSERT_FALSE(isOfferedBuild(42, String("any"), 0));
+    TEST_ASSERT_TRUE(isOfferedBuild(0, String("other123"), 0));
+}
+
+void test_offered_build_skips_the_rolled_back_one_and_older() {
+    TEST_ASSERT_FALSE(isOfferedBuild(50, String("any"), 50));
+    TEST_ASSERT_FALSE(isOfferedBuild(49, String("any"), 50));
+    TEST_ASSERT_TRUE(isOfferedBuild(51, String("any"), 50));
+}
+
+void test_offered_build_record_is_moot_once_a_newer_build_runs() {
+    TEST_ASSERT_TRUE(isOfferedBuild(43, String("any"), 41));   // BUILD_N is 42
+    TEST_ASSERT_TRUE(isOfferedBuild(43, String("any"), 42));   // the same build put back by hand through /flash
+    TEST_ASSERT_FALSE(isOfferedBuild(42, String("any"), 41));
+}
+
+void test_offered_build_remote_without_a_number_is_not_suppressed() {
+    TEST_ASSERT_TRUE(isOfferedBuild(0, String("other123"), 50));
+    TEST_ASSERT_FALSE(isOfferedBuild(0, String("testver"), 50));
+}
+
+// ---- rollbackBoot ------------------------------------------------------------
+
+void test_rollback_boot_reports_once_and_stays_restored() {
+    RollbackBoot rb = rollbackBoot(0xA1, RB_PENDING, 0xA1);
+    TEST_ASSERT_TRUE(rb.restored);
+    TEST_ASSERT_TRUE(rb.report);
+    TEST_ASSERT_FALSE(rb.skipDump);
+    TEST_ASSERT_FALSE(rb.forget);
+    rb = rollbackBoot(0xA1, RB_DONE, 0xA1);
+    TEST_ASSERT_TRUE(rb.restored);
+    TEST_ASSERT_FALSE(rb.report);
+    TEST_ASSERT_FALSE(rb.skipDump);
+    TEST_ASSERT_FALSE(rb.forget);
+}
+
+void test_rollback_boot_never_reads_a_dump_twice_that_took_the_boot_down() {
+    const RollbackBoot rb = rollbackBoot(0xA1, RB_REPORTING, 0xA1);
+    TEST_ASSERT_TRUE(rb.restored);
+    TEST_ASSERT_FALSE(rb.report);
+    TEST_ASSERT_TRUE(rb.skipDump);
+}
+
+void test_rollback_boot_another_image_drops_the_record() {
+    for (uint8_t state : {RB_DONE, RB_PENDING, RB_REPORTING}) {
+        const RollbackBoot rb = rollbackBoot(0xA1, state, 0xB2);
+        TEST_ASSERT_FALSE(rb.restored);
+        TEST_ASSERT_FALSE(rb.report);
+        TEST_ASSERT_FALSE(rb.skipDump);
+        TEST_ASSERT_TRUE(rb.forget);
+    }
+}
+
+void test_rollback_boot_without_a_record_does_nothing() {
+    for (uint32_t running : {0u, 0xB2u}) {
+        const RollbackBoot rb = rollbackBoot(0, RB_PENDING, running);
+        TEST_ASSERT_FALSE(rb.restored || rb.report || rb.skipDump || rb.forget);
+    }
+}
+
+// ---- StallWatch --------------------------------------------------------------
+
+void test_stall_watch_fires_once_at_the_limit() {
+    StallWatch w;
+    TEST_ASSERT_EQUAL(-1, w.takeStalled(100000, 30000));
+    w.arm(5, 1000);
+    TEST_ASSERT_EQUAL(-1, w.takeStalled(30999, 30000));
+    TEST_ASSERT_EQUAL(5, w.takeStalled(31000, 30000));
+    TEST_ASSERT_EQUAL(-1, w.takeStalled(99000, 30000));
+}
+
+void test_stall_watch_progress_restarts_the_clock_and_disarm_stops_it() {
+    StallWatch w;
+    w.arm(0, 1000);                                  // 0 is a valid descriptor
+    w.disarm();                                      // a long flash erase ...
+    TEST_ASSERT_EQUAL(-1, w.takeStalled(90000, 30000));
+    w.arm(0, 90000);                                 // ... is not counted
+    TEST_ASSERT_EQUAL(-1, w.takeStalled(119999, 30000));
+    TEST_ASSERT_EQUAL(0, w.takeStalled(120000, 30000));
+}
+
+void test_stall_watch_survives_the_millis_wrap() {
+    StallWatch w;
+    w.arm(5, 0xFFFFFF00u);
+    TEST_ASSERT_EQUAL(-1, w.takeStalled(0x00000010u, 30000));
+    TEST_ASSERT_EQUAL(5, w.takeStalled(30000u - 0x100u, 30000));
+}
+
 // =============================================================================
 //  Palette regression: contrast == 0 must keep i==0 black (power == 0 edge case)
 // =============================================================================
@@ -2353,6 +2445,7 @@ void test_mqtt_discovery_fits_the_buffers() {
     TEST_ASSERT_EQUAL(1116, n);
     TEST_ASSERT_GREATER_OR_EQUAL(100, (int)sizeof(buf) - n);
     TEST_ASSERT_GREATER_OR_EQUAL(256, (int)MQTT_BUFFER_BYTES - (int)mqttPublishBytes(strlen(DISCOVERY_TOPIC), (size_t)n));
+    TEST_ASSERT_EQUAL(1107, mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", longest.c_str(), "abc1234"));
     TEST_ASSERT_EQUAL(715, mqttDiscoveryPayload(buf, sizeof(buf), "firelamp_aabbcc", "firelamp", "abc1234"));
 }
 
@@ -2404,6 +2497,17 @@ int main() {
     RUN_TEST(test_newer_build_both_ci_remote_behind);
     RUN_TEST(test_newer_build_remote_dev_sha_differs);
     RUN_TEST(test_newer_build_remote_dev_sha_same);
+    RUN_TEST(test_offered_build_without_a_record_is_just_a_newer_build);
+    RUN_TEST(test_offered_build_skips_the_rolled_back_one_and_older);
+    RUN_TEST(test_offered_build_record_is_moot_once_a_newer_build_runs);
+    RUN_TEST(test_offered_build_remote_without_a_number_is_not_suppressed);
+    RUN_TEST(test_rollback_boot_reports_once_and_stays_restored);
+    RUN_TEST(test_rollback_boot_never_reads_a_dump_twice_that_took_the_boot_down);
+    RUN_TEST(test_rollback_boot_another_image_drops_the_record);
+    RUN_TEST(test_rollback_boot_without_a_record_does_nothing);
+    RUN_TEST(test_stall_watch_fires_once_at_the_limit);
+    RUN_TEST(test_stall_watch_progress_restarts_the_clock_and_disarm_stops_it);
+    RUN_TEST(test_stall_watch_survives_the_millis_wrap);
 
     RUN_TEST(test_palette_contrast_zero_i0_stays_black);
     RUN_TEST(test_palette_contrast_zero_nonzero_i_full_bright);

@@ -20,6 +20,10 @@
 [[nodiscard]] bool hostIsLamp();
 [[nodiscard]] bool requireLampHost();
 
+// For pages (/, GET /flash): under another name, while WiFi is connected, sends a
+// 302 to path at the lamp's IP and returns true.
+[[nodiscard]] bool redirectedToLampIp(const char *path);
+
 // Parses a bounded integer query arg. Returns false on failure; caller sends the error response.
 [[nodiscard]] bool parseIntArg(const char *name, int lo, int hi, int &out);
 

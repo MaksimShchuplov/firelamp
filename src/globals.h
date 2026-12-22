@@ -104,6 +104,9 @@ extern TaskHandle_t showTaskHandle;  // likewise; LEDTask also notifies it with 
 // Core 1 before any reader exists; read by /info. A RAM copy is needed because
 // markBootSuccess() zeroes the NVS counter once the firmware proves stable.
 extern uint32_t bootCrashCount;
+// Set by reportCrashDump() in setup(), before any reader exists; constant after.
+extern bool     bootAfterRollback;   // this image was restored by a crash-loop rollback (/info "rolled_back")
+extern uint32_t rolledBackBuild;     // build_n of the image last rolled back from, never offered again; 0 = none
 
 // ---- Structured logging ----------------------------------------------------
 // All log output includes a millisecond timestamp so serial captures are

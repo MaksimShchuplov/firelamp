@@ -2,7 +2,10 @@
 #include <Update.h>
 #include <lwip/sockets.h>
 #include <atomic>
+#include <freertos/semphr.h>
+#include <freertos/timers.h>
 #include "globals.h"
+#include "ota_utils.h"
 #include "net_helpers.h"
 
 // =============================================================================
@@ -15,6 +18,7 @@
 static std::atomic<bool> s_flashAuth{false};
 
 static void handleFlashPage() {
+    if (redirectedToLampIp("/flash")) return;
     server.send(200, "text/html", F(
         "<!doctype html><meta name='viewport' content='width=device-width'>"
         "<style>body{font:15px sans-serif;max-width:420px;margin:40px auto;"
@@ -65,6 +69,60 @@ static void shortenUploadKeepalive() {
     c.setSocketOption(IPPROTO_TCP, TCP_KEEPCNT,   &cnt,   sizeof(cnt));
 }
 
+// ---- Stall watchdog ---------------------------------------------------------
+// The core's multipart reader loops on this task while the socket looks connected
+// (_uploadReadByte(), Parsing.cpp), so only another task can end the wait. A
+// timer shuts the socket down; connected() then fails and the core ends the
+// upload with UPLOAD_FILE_ABORTED, the same path as a dropped connection.
+// The FreeRTOS timer task, not esp_timer: shutdown() blocks until the TCP/IP
+// task has done it, and WiFi depends on esp_timer callbacks.
+//
+// s_uploadClient shares ownership of the socket from START to END/ABORTED. The
+// core drops its own reference as soon as a read fails, before it calls us, and
+// the freed descriptor could be another task's socket by the time the timer fires.
+// s_stallLock: once pauseStallWatch() returns, the timer is done with the descriptor.
+static StallWatch        s_stall;              // under s_stallLock
+static SemaphoreHandle_t s_stallLock;
+static TimerHandle_t     s_stallTimer;
+static std::atomic<bool> s_stalled{false};
+static WiFiClient        s_uploadClient;       // loop task only
+
+static void onStallTimer(TimerHandle_t) {
+    xSemaphoreTake(s_stallLock, portMAX_DELAY);
+    const int fd = s_stall.takeStalled(millis(), FLASH_STALL_TIMEOUT_MS);
+    if (fd >= 0) {
+        s_stalled = true;      // logged by the loop task: a log line is much of this task's 3 KB stack
+        shutdown(fd, SHUT_RDWR);
+    }
+    xSemaphoreGive(s_stallLock);
+}
+
+static void pauseStallWatch() {
+    xSemaphoreTake(s_stallLock, portMAX_DELAY);
+    s_stall.disarm();
+    xSemaphoreGive(s_stallLock);
+}
+
+static void armStallWatch() {
+    xSemaphoreTake(s_stallLock, portMAX_DELAY);
+    s_stall.arm(s_uploadClient.fd(), millis());
+    xSemaphoreGive(s_stallLock);
+}
+
+static void beginStallWatch() {
+    s_uploadClient = server.client();
+    s_stalled = false;
+    if (xTimerStart(s_stallTimer, 0) != pdPASS)
+        LOG_WARN("Flash: stall timer not started — a stalled upload will not be ended");
+}
+
+static void endStallWatch() {
+    xTimerStop(s_stallTimer, 0);   // if refused, it ticks on with nothing armed
+    s_uploadClient = WiFiClient();
+    if (s_stalled.exchange(false))
+        LOG_WARN("Flash: upload ended, nothing received for %d s", FLASH_STALL_TIMEOUT_MS / 1000);
+}
+
 static void handleFlashUpload() {
     HTTPUpload &up = server.upload();
     if (up.status == UPLOAD_FILE_START) {
@@ -94,9 +152,22 @@ static void handleFlashUpload() {
     }
 }
 
+// Armed only between two calls from the core, which is when it waits for the
+// socket: flash erase and write time never counts, and the last call of an upload
+// leaves nothing armed. A refused upload is watched too, the core reads its body.
+static void watchedFlashUpload() {
+    pauseStallWatch();
+    const HTTPUploadStatus status = server.upload().status;
+    if (status == UPLOAD_FILE_START) beginStallWatch();
+    handleFlashUpload();
+    if (status == UPLOAD_FILE_START || status == UPLOAD_FILE_WRITE) armStallWatch();
+    else endStallWatch();
+}
+
 static void handleFlashDone() {
     if (!s_flashAuth) {
-        server.send(403, "text/plain", "Forbidden");
+        // Answers with the reason: the missing header, or a Host that is not the lamp.
+        if (isWebRequest()) server.send(400, "text/plain", "No firmware file in the request");
         return;
     }
     if (Update.hasError()) {
@@ -121,6 +192,12 @@ static void handleFlashDone() {
 }
 
 void registerFlashHandlers() {
+    // Static storage: neither can fail for lack of heap.
+    static StaticSemaphore_t lockMem;
+    static StaticTimer_t timerMem;
+    s_stallLock  = xSemaphoreCreateMutexStatic(&lockMem);
+    s_stallTimer = xTimerCreateStatic("FlashStall", pdMS_TO_TICKS(FLASH_STALL_CHECK_MS), pdTRUE, NULL,
+                                      onStallTimer, &timerMem);
     server.on("/flash", HTTP_GET,  handleFlashPage);
-    server.on("/flash", HTTP_POST, handleFlashDone, handleFlashUpload);
+    server.on("/flash", HTTP_POST, handleFlashDone, watchedFlashUpload);
 }

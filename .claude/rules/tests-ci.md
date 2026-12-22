@@ -16,7 +16,7 @@ paths:
 
 ```bash
 make test                    # all suites; or individually:
-make -C test/native          # C++ unit tests (Unity): text_utils, ota_utils, mqtt_state, json_number, fire_math (palette, convection, cooling, the fire step on `random8()` against a frozen copy of the old statements, Xoshiro128, the tongues' step (`tongue_fire.h`) against a frozen copy of the study's variant Z (`tongue_fire_frozen.h`), the two fires compared on the model in `fire_model.h`), the lava/aurora/firefly renderers; needs ArduinoJson from `pio pkg install -e esp32s3`
+make -C test/native          # C++ unit tests (Unity): text_utils, ota_utils (md5, build comparison, first boots after a rollback, upload stall watch), mqtt_state, json_number, fire_math (palette, convection, cooling, the fire step on `random8()` against a frozen copy of the old statements, Xoshiro128, the tongues' step (`tongue_fire.h`) against a frozen copy of the study's variant Z (`tongue_fire_frozen.h`), the two fires compared on the model in `fire_model.h`), the lava/aurora/firefly renderers; needs ArduinoJson from `pio pkg install -e esp32s3`
 node test/test_ui.js         # UI tables and helpers on the real scripts: SLIDER_DESC/describeSlider, csrfFetch, applySlider, THEME_COLORS
 node --test 'test/ui/*.test.js'  # real ui/js scripts on a virtual clock: polling, sliders, OTA, presets, sheets, lang/MQTT
 make lint                    # eslint (ui/js as one ES2020 script scope, duplicate top-level names fail) + ruff

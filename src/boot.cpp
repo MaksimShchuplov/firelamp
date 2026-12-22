@@ -6,6 +6,7 @@
 #include <esp_core_dump.h>
 #include <FastLED.h>
 #include "globals.h"
+#include "ota_utils.h"
 
 // WS2812B latches its last frame. Before the chip is parked in deep sleep (or
 // handed to the bootloader) the strip must be dark, or the frame of the last
@@ -30,6 +31,13 @@ static bool resetWasCrash() {
     return r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT;
 }
 
+// Start of an image's ELF hash: which image it is, whatever slot it sits in.
+static uint32_t imageTag(const esp_app_desc_t &desc) {
+    uint32_t tag;
+    memcpy(&tag, desc.app_elf_sha256, sizeof(tag));
+    return tag;
+}
+
 void safeBootCheck() {
     if (!resetWasCrash()) return;
 
@@ -49,6 +57,14 @@ void safeBootCheck() {
             // flip straight back to the bad image.
             p.putUInt("crashes", 0);
             p.putUInt("rolledto", other->address);
+            // For the restored image to read (loadRollbackRecord()). The boot slot
+            // is already switched: if any of this fails, only the report is lost.
+            if (BUILD_N > 0) p.putUInt("badbuild", BUILD_N);
+            esp_app_desc_t restored;
+            if (esp_ota_get_partition_description(other, &restored) == ESP_OK) {
+                p.putUInt("rbelf", imageTag(restored));
+                p.putUChar("rbstate", RB_PENDING);
+            }
             p.end();
             ESP.restart();
         }
@@ -68,17 +84,57 @@ void safeBootCheck() {
     }
 }
 
+// Reads what safeBootCheck() stored when it rolled back, and moves the report on
+// by one step. The step is written before the dump is read: a dump that crashes
+// or hangs its reader costs the restored image one boot, not three and a halt.
+static RollbackBoot loadRollbackRecord() {
+    Preferences p;
+    if (!p.begin("boot", false)) return {};
+    rolledBackBuild = p.getUInt("badbuild", 0);
+    RollbackBoot rb = rollbackBoot(p.getUInt("rbelf", 0), p.getUChar("rbstate", RB_DONE),
+                                   imageTag(*esp_ota_get_app_description()));
+    bootAfterRollback = rb.restored;
+    if (rb.report && p.putUChar("rbstate", RB_REPORTING) == 0) rb.report = false;
+    if (rb.skipDump) p.putUChar("rbstate", RB_DONE);
+    if (rb.forget) {
+        p.putUInt("rbelf", 0);
+        p.putUChar("rbstate", RB_DONE);
+    }
+    p.end();
+    return rb;
+}
+
+static void finishRollbackReport() {
+    Preferences p;
+    p.begin("boot", false);
+    p.putUChar("rbstate", RB_DONE);
+    p.end();
+}
+
 // The panic handler writes a core dump to flash on every crash and nothing read
 // it. On the boot after a crash this puts what it says into /log: the task, the
 // PC and the backtrace addresses, which addr2line turns into file:line against
 // the firmware.elf of that build. Then the dump is erased, so that a later
 // crash which leaves none (an RTC watchdog reset writes no dump) cannot be
-// reported with this one's addresses. Only after a crash reset, so a normal
-// boot costs one esp_reset_reason() call.
+// reported with this one's addresses. Also on the first boot after a rollback:
+// the third crash restarts before it gets here, and the restored image boots
+// with a software reset, so the dump of the image that failed is read then.
+// Any other boot costs a few NVS reads.
 // Called from setup() before the LED tasks exist: the erase stops both cores
 // for its flash operations, which would otherwise stutter the boot bar.
 void reportCrashDump() {
-    if (!resetWasCrash()) return;
+    const RollbackBoot rb = loadRollbackRecord();
+    if (rb.skipDump) {
+        LOG_WARN("the core dump was not read: the last attempt did not finish");
+        return;
+    }
+    if (rb.report) {
+        LOG_ERROR("the previous firmware was rolled back after repeated crashes; this is the restored one");
+        // Not "it was build N": a local build that crashed records none, and an older record stays.
+        if (rolledBackBuild > 0)
+            LOG_WARN("builds up to %lu will not be offered as updates (/flash still takes them)", (unsigned long)rolledBackBuild);
+    }
+    if (!rb.report && !resetWasCrash()) return;
     const uint32_t t0 = millis();
     esp_core_dump_summary_t dump;
     // A half-written dump is checked (CRC) before it is parsed.
@@ -100,13 +156,14 @@ void reportCrashDump() {
             snprintf(bt + i * 11, sizeof(bt) - i * 11, " 0x%08lx", (unsigned long)dump.exc_bt_info.bt[i]);
         LOG_ERROR("crash backtrace%s:%s", dump.exc_bt_info.corrupted ? " (corrupted)" : "", bt);
     } else {
-        LOG_WARN("this crash left no readable core dump");
+        LOG_WARN("the crash left no readable core dump");
     }
     if (valid) {
         const esp_err_t err = esp_core_dump_image_erase();
         LOG_INFO("core dump %s (read + erase took %lu ms)", err == ESP_OK ? "erased" : "NOT erased",
                  (unsigned long)(millis() - t0));
     }
+    if (rb.report) finishRollbackReport();
 }
 
 // Called from serviceNetwork() once uptime passes BOOT_STABLE_MS — not from
@@ -123,6 +180,7 @@ void markBootSuccess() {
     p.begin("boot", false);
     p.putUInt("crashes", 0);
     p.putUInt("rolledto", 0);   // a slot address is never 0
+    // "rbelf" and "badbuild" stay: /info and the update badge need them for as long as this image runs.
     p.end();
     esp_ota_mark_app_valid_cancel_rollback();
     LOG_INFO("boot stable — crash counter cleared");

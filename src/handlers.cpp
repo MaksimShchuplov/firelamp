@@ -14,7 +14,11 @@
 // there; it is accepted so that a route that ever is does not lock anyone out
 // (an address literal cannot be a rebound name).
 bool hostIsLamp() {
-    const String host = server.hostHeader();
+    // Not server.hostHeader(): the core never clears that one, so a request
+    // without a Host was judged by the one before it. Collected headers are
+    // reset for every request (collectHeaders(), network.cpp); absent is "",
+    // which isLampHost() refuses.
+    const String host = server.header("Host");
     const bool apUp = (WiFi.getMode() & WIFI_MODE_AP) != 0;
     if (isLampHost(host.c_str(), MDNS_NAME, WiFi.localIP().toString().c_str(),
                    apUp ? WiFi.softAPIP().toString().c_str() : ""))
@@ -35,6 +39,17 @@ bool requireLampHost() {
     if (hostIsLamp()) return true;
     server.send(403, "text/plain", "Forbidden: open the lamp as http://" MDNS_NAME ".local or by its IP address");
     return false;
+}
+
+// Opened by a router name (firelamp.lan) a page would load and every change
+// would get 403. Send the browser to the lamp's IP instead: a redirect to
+// another origin gives a rebound page nothing it can read. A client that sends
+// no Host would send none to the IP either, and be redirected for ever.
+bool redirectedToLampIp(const char *path) {
+    if (server.header("Host").isEmpty() || hostIsLamp() || WiFi.status() != WL_CONNECTED) return false;
+    server.sendHeader("Location", "http://" + WiFi.localIP().toString() + path);
+    server.send(302, "text/plain", "");
+    return true;
 }
 
 // See net_helpers.h: the header stops cross-site pages, the Host check stops
@@ -109,14 +124,7 @@ static bool applySimpleParam(int lo, int hi, std::atomic<uint8_t> &param, void (
 }
 
 static void handleRoot() {
-    // Opened by a router name (firelamp.lan) the page would load and every
-    // change would get 403. Send the browser to the lamp's IP instead: a
-    // redirect to another origin gives a rebound page nothing it can read.
-    if (!hostIsLamp() && WiFi.status() == WL_CONNECTED) {
-        server.sendHeader("Location", "http://" + WiFi.localIP().toString() + "/");
-        server.send(302, "text/plain", "");
-        return;
-    }
+    if (redirectedToLampIp("/")) return;
     server.sendHeader("X-Content-Type-Options", "nosniff");
     server.sendHeader("X-Frame-Options", "SAMEORIGIN");
     server.sendHeader("Referrer-Policy", "no-referrer");
@@ -208,7 +216,7 @@ static void handleInfo() {
     snprintf(j, sizeof(j),
              "{\"flash_mb\":%u,\"free_heap\":%u,\"min_heap\":%u,"
              "\"rssi_dbm\":%d,\"uptime_s\":%lu,\"ip\":\"%s\","
-             "\"led_stack_free\":%lu,\"reset\":\"%s\",\"crashes\":%lu,"
+             "\"led_stack_free\":%lu,\"reset\":\"%s\",\"crashes\":%lu,\"rolled_back\":%s,"
              // Frame timing here too: /debug needs the CSRF header, which a phone
              // browser cannot send, and these are the numbers the owner checks.
              "\"fx\":%u,\"fps\":%lu.%lu,\"frame_us\":%lu,\"render_us\":%lu,\"show_us\":%lu,"
@@ -222,7 +230,7 @@ static void handleInfo() {
              (unsigned long)(millis() / 1000),
              ip.c_str(),
              (unsigned long)watermark,
-             resetReasonName(), (unsigned long)bootCrashCount,
+             resetReasonName(), (unsigned long)bootCrashCount, bootAfterRollback ? "true" : "false",
              (unsigned)uiFx.load(std::memory_order_relaxed),
              (unsigned long)(fps10 / 10), (unsigned long)(fps10 % 10),
              (unsigned long)framePeriodUs.load(std::memory_order_relaxed),
