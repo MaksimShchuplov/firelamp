@@ -162,6 +162,10 @@ async function checkForUpdate() {
       btn.disabled = false;
       btn.dataset.mode = 'install';
       btn.onclick = confirmInstall;
+    } else if (x.latest_rolled_back) {
+      $('vinfo').textContent = `${tr('Current: ', 'Текущая: ')}${x.current}. ${tr('The latest build crashed on this lamp and was rolled back, waiting for a newer one', 'Последняя сборка сбоила на этой лампе и откатана, ждём следующую')}`;
+      btn.textContent = tr(...PHRASES.checkUpdate);
+      btn.disabled = false;
     } else {
       btn.textContent = tr('Up to date ✓', 'Версия актуальна ✓');
       btn.style.color = '#4ade80';

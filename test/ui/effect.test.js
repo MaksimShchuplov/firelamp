@@ -228,7 +228,9 @@ describe('flame-only sliders (index.html, themes.css)', () => {
     // 320px viewport and 283px at 360px; at 10px without it, 233px and 226px.
     assert.match(html, /<div class="themes fxrow"><button class="tbtn fxbtn act" id=fx0/);
     assert.match(css, /\.fxrow\{flex-wrap:wrap\}/);
-    assert.match(css, /@media\(max-width:379px\)\{\.fxrow\{gap:4px\}\.fxbtn\{font-size:10px;letter-spacing:0\}\}/);
+    // Equal-width buttons left СВЕТЛЯЧКИ / FIREFLIES touching the border at 390px.
+    assert.match(css, /\.fxbtn\{flex:1 1 auto\}/);
+    assert.match(css, /@media\(max-width:429px\)\{\.fxrow\{gap:4px\}\.fxbtn\{font-size:10px;letter-spacing:0\}\}/);
   });
 
   test('brightness, the effect selector and the themes stay outside it', () => {

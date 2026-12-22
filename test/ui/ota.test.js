@@ -361,3 +361,15 @@ describe('Reset WiFi', () => {
     assert.equal(rwifi.disabled, true, 'a second tap cannot fire another /resetwifi');
   });
 });
+
+test('a latest build this lamp rolled back is explained, not called up to date or offered', async () => {
+  const ui = await boot();
+  ui.el('chk').click();
+  await ui.respond(ui.last('/checkupdate'), { current: 'aaa', latest: 'bbb', update_available: false, latest_rolled_back: true });
+  assert.match(ui.el('vinfo').textContent, /aaa.*rolled back/);
+  assert.equal(ui.el('chk').textContent, 'Check for Update');
+  assert.equal(ui.el('chk').disabled, false);
+  ui.el('chk').click();
+  assert.equal(ui.callsTo('/checkupdate').length, 2);
+  assert.equal(ui.callsTo('/update').length, 0);
+});

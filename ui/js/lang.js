@@ -50,7 +50,7 @@ const TEXT = {
   mt3: ['Cooling (Height)', 'Охлаждение (Высота)'],
   md3: ['Dictates how quickly sparks die out as they travel up. Lower = taller flames. Higher = short embers.', 'Управляет скоростью затухания искр по мере подъёма. Меньше = выше пламя. Больше = короткие искры.'],
   mt4: ['Sparking (Ignition)', 'Искры (Зажигание)'],
-  md4: ['Dictates chaos at the base. Higher = a solid roaring inferno. Lower = calm smoldering. On Tongues, Sparking also feeds the ember bed and acts more steeply.', 'Управляет хаосом у основания. Высокое = сплошной ревущий жар. Низкое = спокойное тление. В Языках искры ещё и питают слой углей и действуют круче.'],
+  md4: ['Dictates chaos at the base. Higher = a solid roaring inferno. Lower = calm smoldering. On Tongues, Sparking also feeds the ember bed and acts more steeply.', 'Управляет хаосом у основания. Высокое = сплошной ревущий жар. Низкое = спокойное тление. В Языках искры ещё и питают слой углей и действуют резче.'],
   mt5: ['Reset to Default', 'По умолчанию'],
   md5: ['Restores all parameters to factory defaults: brightness 100, contrast 50, cooling 46, sparking 26, blend 50, theme Fire, effect Flames.', 'Восстанавливает все параметры к заводским значениям: яркость 100, контрастность 50, охлаждение 46, искры 26, плавность 50, тема Огонь, эффект Пламя.'],
   mt6: ['Check for Update', 'Проверить обновления'],
