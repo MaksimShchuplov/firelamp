@@ -81,6 +81,14 @@ inline void tongueGustRetarget(TongueFireState &s, TongueBytes &rng) {
 
 __attribute__((always_inline)) inline int tongueWrap(int x) { return x >= COLUMNS ? x - COLUMNS : (x < 0 ? x + COLUMNS : x); }
 
+// The eased step truncates to 0 within 9 of the target, which left a standing lean
+// after every gust and swallowed the weakest ones: finish one unit at a time.
+inline int16_t tongueGustEase(int16_t gust, int16_t target) {
+    const int gap  = target - gust;
+    const int step = (gap * TONGUE_GUST_EASE) / 256;
+    return (int16_t)(gust + (step != 0 ? step : (gap > 0) - (gap < 0)));
+}
+
 // One frame. sparking is the Sparking slider as it is (0..255); coolMax[] holds
 // tongueCoolMaxFor() of the per-row draws.
 inline void tongueFireStep(HeatField heat, const uint8_t coolMax[ROWS], uint8_t sparking, TongueFireState &s, TongueBytes &rng) {
@@ -95,7 +103,7 @@ inline void tongueFireStep(HeatField heat, const uint8_t coolMax[ROWS], uint8_t 
         }
     }
 
-    s.gust = (int16_t)(s.gust + ((s.gustTarget - s.gust) * TONGUE_GUST_EASE) / 256);
+    s.gust = tongueGustEase(s.gust, s.gustTarget);
     for (int y = ROWS - 1; y > 0; y--) {
         const uint8_t *r1 = heat[y - 1], *r2 = heat[y >= 2 ? y - 2 : 0];
         uint8_t s1[COLUMNS];

@@ -1,7 +1,7 @@
 #pragma once
 // A frozen copy of the "tongue fire" step as the Dec 2026 study modelled it:
 // variant Z's step with the sway study's two retuned constants (TF_COOL_Q8 29 -> 30,
-// TF_GUST_MAX 128 -> 64), and the sway itself (variant S, tfSway()), written out
+// TF_GUST_MAX 128 -> 64), the gust easing that ends on its target (Dec 2026 fix), and the sway itself (variant S, tfSway()), written out
 // plainly (tables read at (m * x) % COLUMNS, one coefficient per loop pass).
 // FX_FIRE_TONGUES (src/tongue_fire.h) is held to it frame by frame. Not to be
 // edited along with the shipped header: the statistics in effects.md are this code's.
@@ -90,7 +90,10 @@ inline void tongueFireStep(HeatField heat, const uint8_t coolMax[ROWS], uint8_t 
     }
 
     // 2. convection: row y-1 through (1,6,1)/8, fractional sideways shift growing with height
-    s.gust = (int16_t)(s.gust + ((s.gustTarget - s.gust) * TF_GUST_EASE) / 256);
+    const int gustStep = ((s.gustTarget - s.gust) * TF_GUST_EASE) / 256;
+    if (gustStep != 0)                 s.gust = (int16_t)(s.gust + gustStep);
+    else if (s.gust < s.gustTarget)    s.gust++;
+    else if (s.gust > s.gustTarget)    s.gust--;
     for (int y = ROWS - 1; y > 0; y--) {
         const uint8_t *r1 = heat[y - 1], *r2 = heat[y >= 2 ? y - 2 : 0];
         uint8_t s1[COLUMNS];

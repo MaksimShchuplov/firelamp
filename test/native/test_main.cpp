@@ -812,6 +812,19 @@ void test_tongues_burn_on_an_ember_bed_that_goes_out_with_sparking() {
     TEST_ASSERT_EQUAL(0, lit);
 }
 
+void test_tongue_gust_ends_on_its_target() {
+    for (int from = -TONGUE_GUST_MAX; from <= TONGUE_GUST_MAX; from++)
+        for (int to = -TONGUE_GUST_MAX; to <= TONGUE_GUST_MAX; to += 8) {
+            int16_t g = (int16_t)from;
+            for (int f = 0; f < 60; f++) {
+                const int16_t next = tongueGustEase(g, (int16_t)to);
+                TEST_ASSERT_TRUE(abs(to - next) < abs(to - g) || next == to);   // never overshoots or stalls
+                g = next;
+            }
+            TEST_ASSERT_EQUAL(to, g);
+        }
+}
+
 void test_tongue_gust_blows_both_ways_and_rests_half_the_time() {
     TongueBytes rng;
     rng.x = Xoshiro128::seeded(7, 7, 7, 7);
@@ -2426,6 +2439,7 @@ int main() {
     RUN_TEST(test_tongues_are_as_bright_and_as_tall_as_the_fire);
     RUN_TEST(test_tongues_have_no_column_comb_at_the_base);
     RUN_TEST(test_tongues_burn_on_an_ember_bed_that_goes_out_with_sparking);
+    RUN_TEST(test_tongue_gust_ends_on_its_target);
     RUN_TEST(test_tongue_gust_blows_both_ways_and_rests_half_the_time);
 
     RUN_TEST(test_mqtt_bright_only_mid);
